@@ -199,7 +199,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         try:
             vocab_payload, coverage_payload = build_vocabulary_files(
-                annotation_path, split_path, vocabulary_path, coverage_path,
+                annotation_path, split_path,
+                vocabulary_path=vocabulary_path,
+                coverage_path=coverage_path,
                 fasta_path=fasta_path,
                 verify_fasta=not args.skip_fasta_check,
                 min_count=args.min_count,

@@ -18,6 +18,7 @@ DEFAULT_MIN_COUNT = 5
 VOCABULARY_SCHEMA_VERSION = 2
 COVERAGE_SCHEMA_VERSION = 3
 ASPECT_NAMES = {"F": "MF", "P": "BP", "C": "CC"}
+ASPECT_ORDER = ("F", "P", "C")
 
 
 class VocabularyError(ValueError):
@@ -46,8 +47,11 @@ def build_vocabulary(
     unassigned = {row.entry for row in curated if row.entry not in assignments}
     if unassigned:
         examples = ", ".join(sorted(unassigned)[:5])
+        count = len(unassigned)
+        noun = "protein" if count == 1 else "proteins"
+        verb = "is" if count == 1 else "are"
         raise VocabularyError(
-            f"{len(unassigned)} curated annotation proteins are absent from the split "
+            f"{count} curated annotation {noun} {verb} absent from the split "
             f"(for example: {examples})"
         )
 
@@ -56,6 +60,10 @@ def build_vocabulary(
     except DataFormatError as exc:
         raise VocabularyError(str(exc)) from exc
 
+    proteins_in_split = {
+        name: sum(label == name for label in assignments.values())
+        for name in SPLIT_NAMES
+    }
     vocabularies: dict[str, dict[str, int]] = {}
     coverage: dict[str, dict[str, object]] = {}
     for aspect in sorted(VALID_ASPECTS):
@@ -84,17 +92,16 @@ def build_vocabulary(
             covered_pairs = sum(
                 len(terms.intersection(selected)) for terms in rows.values()
             )
-            proteins_in_split = sum(
-                label == split_name for label in assignments.values()
-            )
             proteins_with_labels = len(rows)
             proteins_with_positives = sum(
                 bool(terms.intersection(selected)) for terms in rows.values()
             )
             split_report[split_name] = {
-                "proteins_in_split": proteins_in_split,
+                "proteins_in_split": proteins_in_split[split_name],
                 "proteins_with_curated_annotations": proteins_with_labels,
-                "proteins_without_aspect_label": proteins_in_split - proteins_with_labels,
+                "proteins_without_aspect_label": (
+                    proteins_in_split[split_name] - proteins_with_labels
+                ),
                 "proteins_dropped_by_min_count": proteins_with_labels - proteins_with_positives,
                 "proteins_with_positives": proteins_with_positives,
                 "annotation_pairs": total_pairs,
@@ -124,13 +131,16 @@ def _validate_distinct_paths(
     coverage_path: Path,
     fasta_path: Path,
 ) -> None:
-    paths = {
-        "annotations": annotation_path.expanduser().resolve(),
-        "split": split_path.expanduser().resolve(),
-        "vocabulary": vocabulary_path.expanduser().resolve(),
-        "coverage": coverage_path.expanduser().resolve(),
-    }
-    paths["fasta"] = fasta_path.expanduser().resolve()
+    try:
+        paths = {
+            "annotations": annotation_path.expanduser().resolve(),
+            "split": split_path.expanduser().resolve(),
+            "vocabulary": vocabulary_path.expanduser().resolve(),
+            "coverage": coverage_path.expanduser().resolve(),
+            "fasta": fasta_path.expanduser().resolve(),
+        }
+    except (RuntimeError, OSError) as exc:
+        raise VocabularyError(f"could not resolve vocabulary paths: {exc}") from exc
     reverse: dict[Path, str] = {}
     for label, path in paths.items():
         if path in reverse:
@@ -143,9 +153,9 @@ def _validate_distinct_paths(
 def build_vocabulary_files(
     annotation_path: Path,
     split_path: Path,
+    *,
     vocabulary_path: Path,
     coverage_path: Path,
-    *,
     fasta_path: Path,
     verify_fasta: bool = True,
     min_count: int = DEFAULT_MIN_COUNT,
@@ -157,11 +167,11 @@ def build_vocabulary_files(
     split_payload = load_split(
         split_path, fasta_path=fasta_path if verify_fasta else None
     )
-    if split_payload.get("track") != "A":
-        raise VocabularyError(
-            f"vocabulary requires a Track A split artifact, got {split_payload.get('track')!r}"
-        )
-    assignments_raw = split_payload["assignments"]
+    # load_split -> validate_split_payload already rejects non-Track-A payloads
+    # and malformed assignments; this guard is a schema-drift backstop only.
+    assignments_raw = split_payload.get("assignments")
+    if not isinstance(assignments_raw, dict):
+        raise VocabularyError("split payload assignments must be an object")
     assignments = {
         accession: item["split"]
         for accession, item in assignments_raw.items()
@@ -171,11 +181,19 @@ def build_vocabulary_files(
         read_annotations(annotation_path), assignments, min_count=min_count
     )
     empty_aspects = [
-        ASPECT_NAMES[aspect] for aspect, terms in vocabularies.items() if not terms
+        aspect for aspect in sorted(VALID_ASPECTS) if not vocabularies.get(aspect)
     ]
     if empty_aspects:
+        # Report in the canonical MF/BP/CC order; unknown aspects sort last.
+        rank = {aspect: index for index, aspect in enumerate(ASPECT_ORDER)}
+        empty_aspects.sort(key=lambda aspect: rank.get(aspect, len(ASPECT_ORDER)))
+        detail = ", ".join(
+            f"{ASPECT_NAMES[aspect]} (most frequent training term: "
+            f"n={int(coverage[aspect]['largest_training_term_count'])})"
+            for aspect in empty_aspects
+        )
         raise VocabularyError(
-            f"vocabulary is empty for aspect(s): {', '.join(empty_aspects)}"
+            f"vocabulary is empty for aspect(s) {detail} at min_count={int(min_count)}"
         )
     split_digest = sha256_file(split_path)
     annotation_digest = sha256_file(annotation_path)

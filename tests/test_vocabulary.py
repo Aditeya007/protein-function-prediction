@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 import pfpred.vocabulary as vocabulary_module
 from pfpred.records import Annotation
+from pfpred.splits import SplitError
 from pfpred.vocabulary import (
     COVERAGE_SCHEMA_VERSION,
     VOCABULARY_SCHEMA_VERSION,
@@ -65,9 +67,7 @@ def test_vocabulary_uses_distinct_training_proteins_and_separates_aspects() -> N
         "T5": "train", "T6": "train", "V1": "validation", "X1": "train",
     }
 
-    vocabularies, coverage = build_vocabulary(
-        annotations, assignments, min_count=5
-    )
+    vocabularies, coverage = build_vocabulary(annotations, assignments, min_count=5)
 
     assert vocabularies["F"] == {"GO:1": 5}
     assert vocabularies["P"] == {}
@@ -107,13 +107,30 @@ def test_frequency_boundary_and_duplicate_rows_are_exact() -> None:
     assert vocabularies["F"] == {"GO:kept": 5}
 
 
-def test_selected_terms_have_a_training_positive() -> None:
+def test_train_positive_proteins_ignore_holdout_proteins() -> None:
     annotations = [row(f"T{i}", "GO:1") for i in range(5)]
-    vocabularies, coverage = build_vocabulary(
-        annotations, {f"T{i}": "train" for i in range(5)}, min_count=5
-    )
-    assert vocabularies["F"]["GO:1"] == 5
+    annotations.append(row("V1", "GO:1"))
+    assignments = {f"T{i}": "train" for i in range(5)}
+    assignments["V1"] = "validation"
+
+    vocabularies, coverage = build_vocabulary(annotations, assignments, min_count=5)
+
+    assert vocabularies["F"] == {"GO:1": 5}
     assert coverage["F"]["train_positive_proteins"] == 5
+    assert coverage["F"]["splits"]["validation"]["proteins_with_positives"] == 1
+    assert coverage["F"]["splits"]["validation"]["annotation_pairs_covered"] == 1
+
+
+def test_annotation_pair_coverage_is_zero_when_no_pair_is_covered() -> None:
+    annotations = [row(f"T{i}", "GO:rare") for i in range(2)]
+    assignments = {f"T{i}": "train" for i in range(2)}
+
+    _, coverage = build_vocabulary(annotations, assignments, min_count=5)
+
+    block = coverage["F"]["splits"]["train"]
+    assert block["annotation_pairs"] == 2
+    assert block["annotation_pairs_covered"] == 0
+    assert block["annotation_pair_coverage"] == 0.0
 
 
 def test_curated_policy_is_applied_before_counting() -> None:
@@ -127,8 +144,23 @@ def test_curated_policy_is_applied_before_counting() -> None:
 
 def test_unassigned_curated_protein_is_a_hard_error() -> None:
     annotations = [row("OUTSIDE", "GO:1")]
-    with pytest.raises(VocabularyError, match="absent from the split"):
+    with pytest.raises(VocabularyError, match=r"^1 curated annotation protein is absent"):
         build_vocabulary(annotations, {}, min_count=1)
+
+
+def test_unassigned_curated_proteins_use_a_plural_message() -> None:
+    annotations = [row("OUTSIDE_A", "GO:1"), row("OUTSIDE_B", "GO:1")]
+    with pytest.raises(
+        VocabularyError, match=r"^2 curated annotation proteins are absent"
+    ):
+        build_vocabulary(annotations, {}, min_count=1)
+
+
+def test_unknown_split_label_is_a_hard_error() -> None:
+    with pytest.raises(VocabularyError, match="unknown split names"):
+        build_vocabulary(
+            [row("P1", "GO:1")], {"P1": "holdout"}, min_count=1
+        )
 
 
 @pytest.mark.parametrize("min_count", [0, -1, True, 1.5])
@@ -163,6 +195,25 @@ def test_all_input_and_output_path_collisions_are_rejected(
         )
 
 
+def test_path_resolution_failures_are_vocabulary_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_resolve = Path.resolve
+
+    def flaky_resolve(self: Path, *args: object, **kwargs: object) -> Path:
+        if self.name == "split.json":
+            raise RuntimeError("Symlink loop from 'split.json'")
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", flaky_resolve)
+    with pytest.raises(VocabularyError, match="could not resolve vocabulary paths"):
+        _validate_distinct_paths(
+            tmp_path / "annotations.tsv.gz", tmp_path / "split.json",
+            tmp_path / "vocab.json", tmp_path / "coverage.json",
+            tmp_path / "human.fasta.gz",
+        )
+
+
 def test_build_vocabulary_files_rejects_output_overwriting_fasta(
     tmp_path: Path,
 ) -> None:
@@ -176,7 +227,8 @@ def test_build_vocabulary_files_rejects_output_overwriting_fasta(
 
     with pytest.raises(VocabularyError, match="path collision"):
         build_vocabulary_files(
-            annotations_path, split_path, fasta_path, coverage_path,
+            annotations_path, split_path,
+            vocabulary_path=fasta_path, coverage_path=coverage_path,
             fasta_path=fasta_path, verify_fasta=False,
         )
 
@@ -186,7 +238,6 @@ def test_build_vocabulary_files_rejects_output_overwriting_fasta(
 def test_unknown_annotation_aspect_raises_vocabulary_error() -> None:
     with pytest.raises(VocabularyError, match="unknown aspect"):
         build_vocabulary([row("P1", "GO:1", aspect="X")], {"P1": "train"}, min_count=1)
-
 
 
 def test_build_vocabulary_files_writes_outputs_and_provenance(
@@ -216,7 +267,8 @@ def test_build_vocabulary_files_writes_outputs_and_provenance(
     )
 
     vocab_payload, coverage_payload = build_vocabulary_files(
-        annotations_path, split_path, vocabulary_path, coverage_path,
+        annotations_path, split_path,
+        vocabulary_path=vocabulary_path, coverage_path=coverage_path,
         fasta_path=fasta_path, min_count=5,
     )
 
@@ -300,22 +352,64 @@ def test_build_vocabulary_files_writes_outputs_and_provenance(
     assert json.loads(coverage_path.read_text(encoding="utf-8")) == coverage_payload
 
 
-def test_build_vocabulary_files_rejects_non_track_a_split(
+@pytest.mark.parametrize("verify_fasta", [True, False])
+def test_build_vocabulary_files_controls_fasta_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verify_fasta: bool,
+) -> None:
+    annotations_path = tmp_path / "annotations.tsv.gz"
+    split_path = tmp_path / "human_split.json"
+    fasta_path = tmp_path / "human.fasta.gz"
+    vocabulary_path = tmp_path / "vocabulary.json"
+    coverage_path = tmp_path / "coverage.json"
+    for path in (annotations_path, split_path, fasta_path):
+        path.write_bytes(b"fixture")
+
+    assignments = {f"P{i}": "train" for i in range(5)}
+    split_payload = split_payload_for(assignments, fasta_path)
+    rows = [
+        row(f"P{i}", term, aspect)
+        for aspect, term in (("F", "GO:F"), ("P", "GO:P"), ("C", "GO:C"))
+        for i in range(5)
+    ]
+    captured: dict[str, object] = {}
+
+    def fake_load_split(
+        _path: Path, *, fasta_path: Path | None,
+    ) -> dict[str, object]:
+        captured["fasta_path"] = fasta_path
+        return split_payload
+
+    monkeypatch.setattr(vocabulary_module, "load_split", fake_load_split)
+    monkeypatch.setattr(vocabulary_module, "read_annotations", lambda _path: iter(rows))
+    monkeypatch.setattr(vocabulary_module, "sha256_file", lambda _path: "0" * 64)
+
+    vocab_payload, coverage_payload = build_vocabulary_files(
+        annotations_path, split_path,
+        vocabulary_path=vocabulary_path, coverage_path=coverage_path,
+        fasta_path=fasta_path, verify_fasta=verify_fasta,
+    )
+
+    assert captured["fasta_path"] == (fasta_path if verify_fasta else None)
+    assert vocab_payload["provenance"]["fasta_verified"] is verify_fasta
+    assert coverage_payload["fasta_verified"] is verify_fasta
+
+
+def test_build_vocabulary_files_rejects_non_mapping_assignments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paths = [tmp_path / name for name in (
         "annotations.tsv.gz", "split.json", "fasta.gz", "vocabulary.json", "coverage.json",
     )]
-    for path in paths:
-        path.write_bytes(b"fixture")
     monkeypatch.setattr(
         vocabulary_module, "load_split",
-        lambda *_args, **_kwargs: {"track": "B", "assignments": {}},
+        lambda *_args, **_kwargs: {"track": "A", "assignments": ["P1"]},
     )
 
-    with pytest.raises(VocabularyError, match="requires a Track A split"):
+    with pytest.raises(VocabularyError, match="assignments must be an object"):
         build_vocabulary_files(
-            paths[0], paths[1], paths[3], paths[4], fasta_path=paths[2],
+            paths[0], paths[1],
+            vocabulary_path=paths[3], coverage_path=paths[4],
+            fasta_path=paths[2], verify_fasta=False,
         )
 
 
@@ -336,16 +430,64 @@ def test_build_vocabulary_files_rejects_empty_aspect(
         },
     }
     rows = [row(f"P{i}", "GO:F") for i in range(5)]
-    monkeypatch.setattr(vocabulary_module, "load_split", lambda *_args, **_kwargs: split_payload)
+    monkeypatch.setattr(
+        vocabulary_module, "load_split", lambda *_args, **_kwargs: split_payload
+    )
     monkeypatch.setattr(vocabulary_module, "read_annotations", lambda _path: iter(rows))
-    with pytest.raises(VocabularyError, match="vocabulary is empty"):
+
+    with pytest.raises(
+        VocabularyError,
+        match=re.escape(
+            "vocabulary is empty for aspect(s) BP (most frequent training term: n=0), "
+            "CC (most frequent training term: n=0) at min_count=5"
+        ),
+    ):
         build_vocabulary_files(
-            annotations_path, split_path, vocabulary_path, coverage_path,
+            annotations_path, split_path,
+            vocabulary_path=vocabulary_path, coverage_path=coverage_path,
             fasta_path=fasta_path, min_count=5,
         )
     assert not vocabulary_path.exists()
     assert not coverage_path.exists()
 
+
+def test_empty_aspect_message_uses_aspect_order_and_min_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    annotations_path = tmp_path / "annotations.tsv.gz"
+    split_path = tmp_path / "human_split.json"
+    fasta_path = tmp_path / "human.fasta.gz"
+    vocabulary_path = tmp_path / "vocabulary.json"
+    coverage_path = tmp_path / "coverage.json"
+    for path in (annotations_path, split_path, fasta_path):
+        path.write_bytes(b"fixture")
+    split_payload = {
+        "track": "A",
+        "assignments": {
+            f"P{i}": {"split": "train"} for i in range(5)
+        },
+    }
+    rows = [row(f"P{i}", "GO:F") for i in range(5)]
+    monkeypatch.setattr(
+        vocabulary_module, "load_split", lambda *_args, **_kwargs: split_payload
+    )
+    monkeypatch.setattr(vocabulary_module, "read_annotations", lambda _path: iter(rows))
+
+    with pytest.raises(
+        VocabularyError,
+        match=re.escape(
+            "vocabulary is empty for aspect(s) MF (most frequent training term: n=5), "
+            "BP (most frequent training term: n=0), "
+            "CC (most frequent training term: n=0) at min_count=6"
+        ),
+    ):
+        build_vocabulary_files(
+            annotations_path, split_path,
+            vocabulary_path=vocabulary_path, coverage_path=coverage_path,
+            fasta_path=fasta_path, min_count=6,
+        )
+    assert not vocabulary_path.exists()
+    assert not coverage_path.exists()
 
 
 def test_vocab_cli_passes_layout_fasta_to_builder(
@@ -360,7 +502,6 @@ def test_vocab_cli_passes_layout_fasta_to_builder(
         split_path: Path,
         vocabulary_path: Path,
         coverage_path: Path,
-        *,
         fasta_path: Path,
         verify_fasta: bool,
         min_count: int,
@@ -414,10 +555,10 @@ def test_vocab_cli_supports_custom_fasta_or_explicit_skip(
 
     assert cli.main(args) == 0
     expected_fasta = (
-    (tmp_path / "data/raw/uniprot/human_proteins_2026_04.fasta.gz").resolve()
-    if skip_check
-    else custom_fasta.resolve()
-)
+        (tmp_path / "data/raw/uniprot/human_proteins_2026_04.fasta.gz").resolve()
+        if skip_check
+        else custom_fasta.resolve()
+    )
     assert captured["fasta_path"] == expected_fasta
     assert captured["verify_fasta"] is not skip_check
 
@@ -430,3 +571,57 @@ def test_numpy_integer_min_count_is_supported() -> None:
         annotations, {f"T{i}": "train" for i in range(5)}, min_count=np.int64(5)
     )
     assert vocabularies["F"] == {"GO:1": 5}
+
+
+def test_build_vocabulary_files_records_non_default_min_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    annotations_path = tmp_path / "annotations.tsv.gz"
+    split_path = tmp_path / "human_split.json"
+    fasta_path = tmp_path / "human.fasta.gz"
+    vocabulary_path = tmp_path / "vocabulary.json"
+    coverage_path = tmp_path / "coverage.json"
+    for path in (annotations_path, split_path, fasta_path):
+        path.write_bytes(b"fixture")
+
+    assignments = {f"P{i}": "train" for i in range(5)}
+    split_payload = split_payload_for(assignments, fasta_path)
+    rows = [
+        row(f"P{i}", term, aspect)
+        for aspect, term in (("F", "GO:F"), ("P", "GO:P"), ("C", "GO:C"))
+        for i in range(5)
+    ]
+    monkeypatch.setattr(vocabulary_module, "load_split", lambda *_a, **_k: split_payload)
+    monkeypatch.setattr(vocabulary_module, "read_annotations", lambda _path: iter(rows))
+    monkeypatch.setattr(vocabulary_module, "sha256_file", lambda _path: "b" * 64)
+
+    vocab_payload, coverage_payload = build_vocabulary_files(
+        annotations_path, split_path,
+        vocabulary_path=vocabulary_path, coverage_path=coverage_path,
+        fasta_path=fasta_path, min_count=1,
+    )
+
+    assert vocab_payload["selection"]["min_count"] == 1
+    assert coverage_payload["min_count"] == 1
+
+
+def test_build_vocabulary_files_rejects_non_track_a_split_from_real_loader(
+    tmp_path: Path,
+) -> None:
+    annotations_path = tmp_path / "annotations.tsv.gz"
+    split_path = tmp_path / "human_split.json"
+    fasta_path = tmp_path / "human.fasta.gz"
+    vocabulary_path = tmp_path / "vocabulary.json"
+    coverage_path = tmp_path / "coverage.json"
+    for path in (annotations_path, split_path, fasta_path):
+        path.write_bytes(b"fixture")
+    split_path.write_text(
+        json.dumps({"schema_version": 3, "track": "B"}), encoding="utf-8"
+    )
+
+    with pytest.raises(SplitError, match="track"):
+        build_vocabulary_files(
+            annotations_path, split_path,
+            vocabulary_path=vocabulary_path, coverage_path=coverage_path,
+            fasta_path=fasta_path, verify_fasta=False,
+        )
