@@ -120,6 +120,16 @@ def _print_table(counts: Mapping[str, int]) -> None:
         print(f"{key:<{width}}  {counts[key]:>9}")
 
 
+def _ensure_not_raw(path: Path, layout: Layout) -> None:
+    """Refuse output paths inside ``data/raw``, which is read-only input."""
+    resolved = path.expanduser().resolve()
+    if resolved.is_relative_to(layout.raw.resolve()):
+        raise VocabularyError(
+            f"refusing to write {resolved}: data/raw/ is read-only "
+            "and must not be modified"
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pfpred")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -198,6 +208,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.fasta.expanduser().resolve() if args.fasta else layout.human_fasta
         )
         try:
+            _ensure_not_raw(vocabulary_path, layout)
+            _ensure_not_raw(coverage_path, layout)
+            if args.skip_fasta_check:
+                print(
+                    "warning: skipping FASTA digest verification; "
+                    "the artifact will record fasta_verified=false",
+                    file=sys.stderr,
+                )
             vocab_payload, coverage_payload = build_vocabulary_files(
                 annotation_path, split_path,
                 vocabulary_path=vocabulary_path,
@@ -234,13 +252,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     output_path = args.output.expanduser().resolve() if args.output else layout.human_split
     try:
+        _ensure_not_raw(output_path, layout)
         payload = run_clustering(
             layout.human_fasta,
             output_path,
             mmseqs_executable=args.mmseqs,
             seed=args.seed,
         )
-    except (OSError, subprocess.CalledProcessError, DataFormatError, SplitError) as exc:
+    except (
+        OSError,
+        subprocess.CalledProcessError,
+        DataFormatError,
+        SplitError,
+        VocabularyError,
+    ) as exc:
         print(f"error: clustering failed: {exc}", file=sys.stderr)
         return 1
 

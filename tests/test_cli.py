@@ -152,6 +152,130 @@ def test_vocab_command_reports_build_error_without_traceback(
     assert "Traceback" not in captured.err
 
 
+def _fake_vocab_payloads() -> tuple[dict[str, object], dict[str, object]]:
+    vocab = {"aspects": {"F": {"term_count": 2}, "P": {"term_count": 1}}}
+    coverage = {"aspects": {"F": {"terms_kept": 2}}}
+    return vocab, coverage
+
+
+def test_vocab_command_rejects_output_under_data_raw(
+    mini_layout: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from pfpred import cli
+    from pfpred.paths import Layout
+
+    layout = Layout(mini_layout)
+    output_path = layout.raw / "vocabulary.json"
+
+    def must_not_build(*_args, **_kwargs):
+        raise AssertionError("builder must not run for read-only outputs")
+
+    monkeypatch.setattr(cli, "build_vocabulary_files", must_not_build)
+
+    assert main(["vocab", "--root", str(mini_layout), "--output", str(output_path)]) == 1
+    captured = capsys.readouterr()
+    assert str(output_path.resolve()) in captured.err
+    assert "data/raw/ is read-only" in captured.err
+    assert "Traceback" not in captured.err
+    assert not output_path.exists()
+    assert not layout.human_vocabulary.exists()
+
+
+def test_vocab_command_rejects_coverage_under_data_raw(
+    mini_layout: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from pfpred import cli
+    from pfpred.paths import Layout
+
+    layout = Layout(mini_layout)
+    coverage_path = layout.raw / "cafa6" / "coverage.json"
+
+    def must_not_build(*_args, **_kwargs):
+        raise AssertionError("builder must not run for read-only outputs")
+
+    monkeypatch.setattr(cli, "build_vocabulary_files", must_not_build)
+
+    assert main(["vocab", "--root", str(mini_layout), "--coverage", str(coverage_path)]) == 1
+    captured = capsys.readouterr()
+    assert str(coverage_path.resolve()) in captured.err
+    assert "data/raw/ is read-only" in captured.err
+    assert not coverage_path.exists()
+    assert not layout.human_coverage.exists()
+
+
+def test_vocab_command_warns_and_disables_verification_on_skip(
+    mini_layout: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from pfpred import cli
+
+    captured: dict[str, object] = {}
+
+    def fake_builder(*args, **kwargs):
+        captured.update(kwargs)
+        return _fake_vocab_payloads()
+
+    monkeypatch.setattr(cli, "build_vocabulary_files", fake_builder)
+
+    assert main(["vocab", "--root", str(mini_layout), "--skip-fasta-check"]) == 0
+    stream = capsys.readouterr()
+    assert "warning: skipping FASTA digest verification" in stream.err
+    assert "fasta_verified=false" in stream.err
+    assert "warning:" not in stream.out
+    assert "Wrote vocabulary to" in stream.out
+    assert captured["verify_fasta"] is False
+
+
+def test_vocab_command_forwards_keyword_arguments(
+    mini_layout: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from pfpred import cli
+    from pfpred.paths import Layout
+
+    layout = Layout(mini_layout)
+    captured: dict[str, object] = {}
+
+    def fake_builder(*args, **kwargs):
+        captured.update(kwargs)
+        captured["positional"] = args
+        return _fake_vocab_payloads()
+
+    monkeypatch.setattr(cli, "build_vocabulary_files", fake_builder)
+
+    assert main([
+        "vocab", "--root", str(mini_layout),
+        "--output", str(layout.derived / "custom_vocab.json"),
+        "--coverage", str(layout.derived / "custom_coverage.json"),
+        "--split", str(layout.derived / "custom_split.json"),
+        "--annotations", str(layout.raw / "uniprot" / "custom.tsv.gz"),
+        "--min-count", "7",
+    ]) == 0
+    captured_io = capsys.readouterr()
+    assert "warning:" not in captured_io.err
+
+    assert captured["positional"] == (
+        (layout.raw / "uniprot" / "custom.tsv.gz").resolve(),
+        (layout.derived / "custom_split.json").resolve(),
+    )
+    assert captured["vocabulary_path"] == (layout.derived / "custom_vocab.json").resolve()
+    assert captured["coverage_path"] == (layout.derived / "custom_coverage.json").resolve()
+    assert captured["fasta_path"] == layout.human_fasta
+    assert captured["min_count"] == 7
+    assert captured["verify_fasta"] is True
+
+
 def test_vocab_cli_rejects_conflicting_fasta_options() -> None:
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as excinfo:
         main(["vocab", "--fasta", "source.fasta.gz", "--skip-fasta-check"])
+    assert excinfo.value.code == 2
+
+
+def test_ensure_not_raw_resolves_relative_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pfpred.cli import _ensure_not_raw
+    from pfpred.paths import Layout
+    from pfpred.vocabulary import VocabularyError
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(VocabularyError, match="read-only"):
+        _ensure_not_raw(Path("data/raw/scratch.json"), Layout(tmp_path))
