@@ -218,7 +218,7 @@ def _valid_payload() -> dict[str, object]:
 
 def test_load_split_verifies_the_supplied_fasta_digest(tmp_path: Path) -> None:
     fasta_path = tmp_path / "human.fasta.gz"
-    fasta_path.write_bytes(b">P1\\nACDE\\n")
+    fasta_path.write_bytes(b">P1\nACDE\n")
     payload = _valid_payload()
     payload["input_sha256"] = hashlib.sha256(fasta_path.read_bytes()).hexdigest()
     split_path = tmp_path / "split.json"
@@ -226,7 +226,7 @@ def test_load_split_verifies_the_supplied_fasta_digest(tmp_path: Path) -> None:
 
     assert load_split(split_path, fasta_path=fasta_path)["input_fasta"] == "human.fasta.gz"
 
-    fasta_path.write_bytes(b">P1\\nAAAA\\n")
+    fasta_path.write_bytes(b">P1\nAAAA\n")
     with pytest.raises(SplitError, match="does not match the supplied FASTA"):
         load_split(split_path, fasta_path=fasta_path)
 
