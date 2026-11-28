@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from numbers import Integral
 from pathlib import Path
 
-from pfpred.io import write_json_atomic
+from pfpred.io import write_json_atomic_many
 from pfpred.labels import CURATED, filter_annotations, group_by_aspect
 from pfpred.paths import sha256_file
 from pfpred.records import VALID_ASPECTS, Annotation, DataFormatError
@@ -15,8 +15,8 @@ from pfpred.splits import SPLIT_NAMES, load_split
 from pfpred.uniprot import read_annotations
 
 DEFAULT_MIN_COUNT = 5
-VOCABULARY_SCHEMA_VERSION = 1
-COVERAGE_SCHEMA_VERSION = 2
+VOCABULARY_SCHEMA_VERSION = 2
+COVERAGE_SCHEMA_VERSION = 3
 ASPECT_NAMES = {"F": "MF", "P": "BP", "C": "CC"}
 
 
@@ -107,6 +107,7 @@ def build_vocabulary(
             "aspect": ASPECT_NAMES[aspect],
             "min_count": min_count,
             "terms_kept": len(selected),
+            "largest_training_term_count": max(train_counts.values(), default=0),
             "train_positive_proteins": sum(
                 bool(terms.intersection(selected))
                 for terms in split_proteins["train"].values()
@@ -201,6 +202,7 @@ def build_vocabulary_files(
             "mmseqs": split_payload.get("mmseqs"),
             "annotations_file": annotation_path.name,
             "annotations_sha256": annotation_digest,
+            "fasta_verified": bool(verify_fasta),
         },
         "aspects": {
             aspect: {
@@ -214,11 +216,19 @@ def build_vocabulary_files(
     coverage_payload: dict[str, object] = {
         "schema_version": COVERAGE_SCHEMA_VERSION,
         "track": "A",
+        "dataset": split_payload.get("dataset"),
+        "evidence_policy": {
+            "name": CURATED.name,
+            "excluded": sorted(CURATED.excluded),
+        },
+        "fasta_verified": bool(verify_fasta),
         "min_count": int(min_count),
         "split_sha256": split_digest,
         "annotations_sha256": annotation_digest,
         "aspects": coverage,
     }
-    write_json_atomic(vocabulary_path, vocab_payload)
-    write_json_atomic(coverage_path, coverage_payload)
+    write_json_atomic_many({
+        vocabulary_path: vocab_payload,
+        coverage_path: coverage_payload,
+    })
     return vocab_payload, coverage_payload

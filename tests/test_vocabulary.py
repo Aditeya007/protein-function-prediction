@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -7,15 +8,47 @@ import pytest
 import pfpred.vocabulary as vocabulary_module
 from pfpred.records import Annotation
 from pfpred.vocabulary import (
+    COVERAGE_SCHEMA_VERSION,
+    VOCABULARY_SCHEMA_VERSION,
     VocabularyError,
     _validate_distinct_paths,
     build_vocabulary,
     build_vocabulary_files,
 )
 
+SPLIT_BLOCK_KEYS = {
+    "proteins_in_split",
+    "proteins_with_curated_annotations",
+    "proteins_without_aspect_label",
+    "proteins_dropped_by_min_count",
+    "proteins_with_positives",
+    "annotation_pairs",
+    "annotation_pairs_covered",
+    "annotation_pair_coverage",
+}
+
 
 def row(protein: str, term: str, aspect: str = "F", evidence: str = "IDA") -> Annotation:
     return Annotation(protein, term, aspect, evidence)
+
+
+def split_payload_for(assignments: dict[str, str], fasta_path: Path) -> dict[str, object]:
+    """A split payload shaped like the real artifact, for a stubbed ``load_split``."""
+    return {
+        "track": "A",
+        "dataset": "Human Swiss-Prot 2026_04",
+        "input_fasta": fasta_path.name,
+        "input_sha256": "a" * 64,
+        "platform": {"system": "linux", "machine": "x86_64", "python": "3.12.0"},
+        "mmseqs": {
+            "version": "18-fixture",
+            "executable": "/nix/store/mmseqs/bin/mmseqs",
+        },
+        "assignments": {
+            protein: {"split": split, "cluster": f"cluster-{index}"}
+            for index, (protein, split) in enumerate(assignments.items())
+        },
+    }
 
 
 def test_vocabulary_uses_distinct_training_proteins_and_separates_aspects() -> None:
@@ -40,6 +73,7 @@ def test_vocabulary_uses_distinct_training_proteins_and_separates_aspects() -> N
     assert vocabularies["P"] == {}
     assert vocabularies["C"] == {}
     assert coverage["F"]["terms_kept"] == 1
+    assert coverage["F"]["largest_training_term_count"] == 5
     assert coverage["F"]["splits"]["validation"]["annotation_pairs_covered"] == 1
     assert coverage["F"]["splits"]["validation"]["proteins_dropped_by_min_count"] == 0
     assert coverage["F"]["splits"]["train"]["annotation_pairs"] == 8
@@ -167,43 +201,103 @@ def test_build_vocabulary_files_writes_outputs_and_provenance(
         path.write_bytes(b"fixture")
 
     assignments = {f"P{i}": "train" for i in range(5)}
-    split_payload = {
-        "track": "A",
-        "dataset": "fixture",
-        "input_fasta": fasta_path.name,
-        "input_sha256": "a" * 64,
-        "platform": {"system": "linux"},
-        "mmseqs": {"version": "fixture"},
-        "assignments": {
-            protein: {"split": split} for protein, split in assignments.items()
-        },
-    }
+    split_payload = split_payload_for(assignments, fasta_path)
     rows = [
         row(f"P{i}", term, aspect)
         for aspect, term in (("F", "GO:F"), ("P", "GO:P"), ("C", "GO:C"))
         for i in range(5)
     ]
-    def fake_load_split(_path: Path, *, fasta_path: Path) -> dict[str, object]:
-        assert fasta_path == fasta_path_fixture
-        return split_payload
-
-    fasta_path_fixture = fasta_path
-    monkeypatch.setattr(vocabulary_module, "load_split", fake_load_split)
+    # Distinct digest per file so a swapped digest is detectable.
+    digests = {annotations_path.name: "1" * 64, split_path.name: "2" * 64}
+    monkeypatch.setattr(vocabulary_module, "load_split", lambda *_a, **_k: split_payload)
     monkeypatch.setattr(vocabulary_module, "read_annotations", lambda _path: iter(rows))
-    monkeypatch.setattr(vocabulary_module, "sha256_file", lambda _path: "b" * 64)
+    monkeypatch.setattr(
+        vocabulary_module, "sha256_file", lambda path: digests[path.name]
+    )
 
     vocab_payload, coverage_payload = build_vocabulary_files(
         annotations_path, split_path, vocabulary_path, coverage_path,
         fasta_path=fasta_path, min_count=5,
     )
 
+    assert set(vocab_payload) == {
+        "schema_version", "track", "dataset", "evidence_policy", "selection",
+        "provenance", "aspects",
+    }
+    assert vocab_payload["schema_version"] == VOCABULARY_SCHEMA_VERSION == 2
+    assert vocab_payload["track"] == "A"
+    assert vocab_payload["dataset"] == "Human Swiss-Prot 2026_04"
+    assert vocab_payload["evidence_policy"] == {
+        "name": "curated",
+        "excluded": ["IEA", "ND", "NR"],
+    }
+    assert vocab_payload["selection"] == {
+        "min_count": 5,
+        "count_unit": "distinct training proteins per GO term",
+        "ancestor_propagation": False,
+        "fit_split": "train",
+    }
+    provenance = vocab_payload["provenance"]
+    assert set(provenance) == {
+        "split_file", "split_sha256", "input_fasta", "input_fasta_sha256",
+        "platform", "mmseqs", "annotations_file", "annotations_sha256",
+        "fasta_verified",
+    }
+    assert provenance["split_file"] == split_path.name
+    assert provenance["split_sha256"] == "2" * 64
+    assert provenance["input_fasta"] == fasta_path.name
+    assert provenance["input_fasta_sha256"] == "a" * 64
+    assert provenance["platform"] == {
+        "system": "linux", "machine": "x86_64", "python": "3.12.0",
+    }
+    assert provenance["mmseqs"] == {
+        "version": "18-fixture", "executable": "/nix/store/mmseqs/bin/mmseqs",
+    }
+    assert provenance["annotations_file"] == annotations_path.name
+    assert provenance["annotations_sha256"] == "1" * 64
+    assert provenance["fasta_verified"] is True
     assert set(vocab_payload["aspects"]) == {"F", "P", "C"}
     assert {key: item["name"] for key, item in vocab_payload["aspects"].items()} == {
         "F": "MF", "P": "BP", "C": "CC",
     }
-    assert vocab_payload["provenance"]["input_fasta_sha256"] == "a" * 64
-    assert coverage_payload["schema_version"] == 2
-    assert vocabulary_path.exists() and coverage_path.exists()
+    assert vocab_payload["aspects"]["F"] == {
+        "name": "MF", "term_count": 1, "terms": {"GO:F": 5},
+    }
+
+    assert set(coverage_payload) == {
+        "schema_version", "track", "dataset", "evidence_policy", "fasta_verified",
+        "min_count", "split_sha256", "annotations_sha256", "aspects",
+    }
+    assert coverage_payload["schema_version"] == COVERAGE_SCHEMA_VERSION == 3
+    assert coverage_payload["track"] == "A"
+    assert coverage_payload["dataset"] == "Human Swiss-Prot 2026_04"
+    assert coverage_payload["evidence_policy"] == {
+        "name": "curated",
+        "excluded": ["IEA", "ND", "NR"],
+    }
+    assert coverage_payload["fasta_verified"] is True
+    assert coverage_payload["min_count"] == 5
+    assert coverage_payload["split_sha256"] == "2" * 64
+    assert coverage_payload["annotations_sha256"] == "1" * 64
+    assert set(coverage_payload["aspects"]) == {"F", "P", "C"}
+    f_coverage = coverage_payload["aspects"]["F"]
+    assert set(f_coverage) == {
+        "aspect", "min_count", "terms_kept", "largest_training_term_count",
+        "train_positive_proteins", "splits",
+    }
+    assert f_coverage["aspect"] == "MF"
+    assert f_coverage["min_count"] == 5
+    assert f_coverage["terms_kept"] == 1
+    assert f_coverage["largest_training_term_count"] == 5
+    assert f_coverage["train_positive_proteins"] == 5
+    assert set(f_coverage["splits"]) == {"train", "validation", "test"}
+    for block in f_coverage["splits"].values():
+        assert set(block) == SPLIT_BLOCK_KEYS
+    assert f_coverage["splits"]["train"]["proteins_in_split"] == 5
+    assert f_coverage["splits"]["validation"]["proteins_in_split"] == 0
+
+    assert json.loads(vocabulary_path.read_text(encoding="utf-8")) == vocab_payload
+    assert json.loads(coverage_path.read_text(encoding="utf-8")) == coverage_payload
 
 
 def test_build_vocabulary_files_rejects_non_track_a_split(
