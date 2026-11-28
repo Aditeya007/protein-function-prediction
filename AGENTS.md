@@ -133,6 +133,7 @@ uv run pytest
 uv run ruff check .
 uv run pfpred verify         # raw files vs documented counts
 uv run pfpred cluster        # MMseqs2 clusters + Track A splits
+uv run pfpred vocab          # train-only Track A GO vocabularies
 ```
 
 Do not add dependencies without a reason recorded in `ROADMAP.md` (and, locally,
@@ -148,17 +149,18 @@ configs/             # one YAML per track
 src/pfpred/
   records.py         # Protein, Annotation, formatting errors
   paths.py           # repository layout and data paths
-  io.py              # gzip-aware text and TSV helpers
+  io.py              # gzip-aware text/TSV helpers; atomic JSON writes
   uniprot.py         # human FASTA + annotation adapters
   cafa6.py           # CAFA6 train/GT adapters
   labels.py          # evidence policy, grouping, summary stats
   splits.py          # MMseqs2 clusters -> split
+  vocabulary.py      # train-only Track A GO vocabularies and coverage
   features/
     base.py          # Embedder protocol + registry
     esm2.py          # ESM-2 extraction and cache
   models.py          # logistic regression, kNN
   evaluate.py        # Track A F1; Track B cafaeval wrapper
-  cli.py             # verify | cluster | embed | train | evaluate
+  cli.py             # verify | cluster | vocab | embed | train | evaluate
 tests/               # tiny fixtures, no network
 notebooks/           # only notebooks/colab_embed.ipynb
 docs/                # data_sources.md, methodology.md

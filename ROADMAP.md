@@ -63,7 +63,7 @@ terms; CAFA6 train 82,404 proteins / 537,027 annotations; ground truth 8,023
 
 ---
 
-## Phase 2 — Splits and vocabulary
+## Phase 2 — Splits and vocabulary (complete, 2026-11-28)
 
 ### Task A — MMseqs2 clustering and protein splits
 
@@ -88,14 +88,19 @@ terms; CAFA6 train 82,404 proteins / 537,027 annotations; ground truth 8,023
 - [x] Verify JSON integrity, no cross-split clusters, and no empty splits
       (schema 3, `human_split.json`).
 - [x] Runtime validation on Linux x86_64 in the Nix dev shell (MMseqs2 18-8cc5c,
-      86 s): `pfpred verify`, `pytest` (113 tests), `ruff check .`.
+      86 s): `pfpred verify`, `pytest` (113 tests then; 170 at Phase 2 close),
+      `ruff check .`.
 
 **Reproducibility.** The artifact is the local contract for this run: it embeds
 per-protein cluster assignments, counts, probe results, the platform (`linux`,
 x86_64, Python 3.12.16), the MMseqs2 executable and version, and parameters.
-Schema 3 requires the provenance fields (platform, Python version, MMseqs2
-executable, 64-hex input digest) and the pinned clustering/probe parameters;
-artifacts missing them are rejected. It is gitignored, so it cannot be
+Schema 3 requires the provenance fields (platform, Python version, non-empty
+`mmseqs.version` and `mmseqs.workflow` = "easy-cluster", executable, 64-character
+lowercase-hex input digest), the run identity fields (`track` = "A", non-empty
+`dataset` and `input_fasta` strings), the pinned clustering/probe parameters,
+and a complete `leak_check` block (`hits` = 0, repair rounds, cross-check and
+strict-probe summaries) with matching assignment counts; artifacts missing them
+are rejected. It is gitignored, so it cannot be
 retrieved from the repository and must be regenerated with `pfpred cluster` on
 the recorded build. A rerun on the same machine and build is bit-identical;
 other builds differ (a different MMseqs2 build produced 13,677 clusters and
@@ -113,15 +118,15 @@ schema 3, 1,504,137 bytes, SHA-256
 - [x] Verify split FASTA digest and preserve split/MMseqs provenance in vocabulary JSON.
 - [x] Regression tests prove holdout labels cannot enter vocabulary selection.
 - [x] Artifact, CLI error, aspect validation, and output-path collision tests.
-- [ ] Re-run `pytest` and `ruff check .` after the Round 2 revisions.
+- [x] Re-run `pytest` (170 tests) and `ruff check .` (clean) on Linux x86_64.
 
 **Measured vocabulary (min_count = 5).** 5,543 terms retained: MF 1,214;
 BP 3,519; CC 810. Annotation-pair coverage — MF: train 86.51%, validation
 79.53%, test 82.64%; BP: 85.71%, 81.34%, 81.56%; CC: 96.72%, 95.17%,
 95.41%. Generated from split SHA-256
 `d5ef27980bc100f82e1257de1da9781275c9c32ab047432cdf985fa52a81b6c3`
-on Linux x86_64 with MMseqs2 18-8cc5c. Outputs are gitignored under
-`data/derived`.
+on Linux x86_64 with MMseqs2 18-8cc5c. The vocabulary artifact is schema 2 and
+the coverage artifact schema 3; outputs are gitignored under `data/derived`.
 
 Acceptance met: split JSON + vocabulary JSON + coverage report; no validation
 or test protein contributes to vocabulary selection; every retained term meets
@@ -199,7 +204,7 @@ flags recorded.
 | Track B metric | `cafaeval` IA F-max; NK/LK/PK; PK `-known` |
 | GO graph/IA | CAFA6 frozen `go-basic.obo` + `IA.tsv` (Track B) |
 | Propagation | Raw training labels; evaluate with `-prop fill` |
-| Track A vocabulary | Per-aspect; curated; >=5 distinct training proteins per term; no propagation |
+| Track A vocabulary | Per-aspect; curated; >=5 distinct training proteins/term; no propagation |
 | Aspects | Per-aspect runs; MF first |
 | Features | ESM-2 650M frozen, mean-pool, truncate 1024 |
 | Models | Logistic regression + cosine kNN; MLP next |

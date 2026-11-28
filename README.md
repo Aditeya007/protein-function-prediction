@@ -4,7 +4,9 @@ Sequence-only prediction of Gene Ontology terms, rebuilt from scratch as two
 experiments that share one codebase.
 
 The `pfpred` package has adapters for both tracks, a `pfpred verify` command
-that checks the 25 raw-data counts, and `pfpred cluster` for Track A splits.
+that checks the 25 raw-data counts, `pfpred cluster` for Track A splits, and
+`pfpred vocab` for the per-aspect train-only Track A GO vocabulary and its
+coverage report.
 
 Phase status, milestones, locked decisions, and measured results live in
 [ROADMAP.md](ROADMAP.md), which is their single owner. A local, untracked
