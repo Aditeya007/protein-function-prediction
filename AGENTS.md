@@ -3,13 +3,9 @@
 > **Project:** sequence-only protein function prediction.
 > **Branch:** `rebuild` (orphan branch; `main` is the previous attempt and is
 > reference only).
-> **Status:** Phase 1 complete (2026-11-25). Phase 2 in progress: Task A
-> (clustering and splits) is complete and revalidated with a separate
-> holdout-vs-train search, plus recorded val↔test and stricter-sensitivity
-> probes (2026-11-27); Task B (train-only vocabulary) is next, built on the
-> post-repair train split of 17,032 proteins.
-> **Companions:** `ROADMAP.md` (milestones, locked decisions, measured facts).
-> `PLAN.md` is an optional local working plan, untracked and possibly stale.
+> **Companions:** `ROADMAP.md` is the single owner of phase status, milestones,
+> locked decisions, and measured facts. `PLAN.md` is an optional local working
+> plan, untracked and possibly stale.
 
 ---
 
@@ -198,17 +194,12 @@ artifacts/           # gitignored: runs/<run_id>/
 
 ---
 
-## 7. Current status and next step
+## 7. Phase status
 
-Phase 1 is complete: the `pfpred` package ships adapters for the human UniProt
-files and the CAFA6 bundle, the `curated` evidence policy, and `pfpred verify`,
-which checks the 25 raw-data counts and exits non-zero on drift; split numbers
-come from the artifact. Phase 2 is in progress: Task A is complete and
-revalidated with a separate holdout-vs-train search at the same 30%/80%
-thresholds, plus recorded val↔test and stricter-sensitivity probes; cluster
-membership alone is not treated as a leakage guarantee. Task B (train-only
-vocabulary) is next: build the vocabulary on the post-repair train split
-(17,032 proteins), not the pre-repair split.
+Phase status is tracked in exactly one place: the milestones table and the
+per-phase sections of `ROADMAP.md`. Read that for what is complete, what comes
+next, and the acceptance criteria for the current phase. Do not restate phase
+status in this file or in `README.md`.
 
 ---
 
