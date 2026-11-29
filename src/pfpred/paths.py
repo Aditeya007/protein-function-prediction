@@ -110,6 +110,26 @@ class Layout:
         return self.cafa6_dir / "eval" / f"May2026_groundtruth_{kind}.tsv"
 
 
+class ReadOnlyOutputError(ValueError):
+    """Raised when an output path would modify the read-only raw input tree."""
+
+
+def ensure_not_raw(path: Path, *, raw_root: Path) -> Path:
+    """Return ``path`` resolved, refusing anything inside ``raw_root``.
+
+    ``data/raw`` holds the authoritative inputs, so writing there would destroy
+    data that the repository cannot restore. Both the candidate and the root are
+    resolved, so relative paths and ``..`` segments cannot bypass the check.
+    """
+    resolved = path.expanduser().resolve()
+    root = raw_root.expanduser().resolve()
+    if resolved.is_relative_to(root):
+        raise ReadOnlyOutputError(
+            f"refusing to write {resolved}: {root} is read-only and must not be modified"
+        )
+    return resolved
+
+
 def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
     """Return the SHA-256 hex digest of ``path``."""
     digest = hashlib.sha256()

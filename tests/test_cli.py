@@ -172,10 +172,12 @@ def test_vocab_command_rejects_output_under_data_raw(
 
     monkeypatch.setattr(cli, "build_vocabulary_files", must_not_build)
 
-    assert main(["vocab", "--root", str(mini_layout), "--output", str(output_path)]) == 1
+    with pytest.raises(SystemExit) as excinfo:
+        main(["vocab", "--root", str(mini_layout), "--output", str(output_path)])
+    assert excinfo.value.code == 2
     captured = capsys.readouterr()
     assert str(output_path.resolve()) in captured.err
-    assert "data/raw/ is read-only" in captured.err
+    assert "is read-only" in captured.err
     assert "Traceback" not in captured.err
     assert not output_path.exists()
     assert not layout.human_vocabulary.exists()
@@ -195,10 +197,12 @@ def test_vocab_command_rejects_coverage_under_data_raw(
 
     monkeypatch.setattr(cli, "build_vocabulary_files", must_not_build)
 
-    assert main(["vocab", "--root", str(mini_layout), "--coverage", str(coverage_path)]) == 1
+    with pytest.raises(SystemExit) as excinfo:
+        main(["vocab", "--root", str(mini_layout), "--coverage", str(coverage_path)])
+    assert excinfo.value.code == 2
     captured = capsys.readouterr()
     assert str(coverage_path.resolve()) in captured.err
-    assert "data/raw/ is read-only" in captured.err
+    assert "is read-only" in captured.err
     assert not coverage_path.exists()
     assert not layout.human_coverage.exists()
 
@@ -272,10 +276,31 @@ def test_vocab_cli_rejects_conflicting_fasta_options() -> None:
 def test_ensure_not_raw_resolves_relative_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pfpred.cli import _ensure_not_raw
-    from pfpred.paths import Layout
-    from pfpred.vocabulary import VocabularyError
+    from pfpred.paths import Layout, ReadOnlyOutputError, ensure_not_raw
 
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(VocabularyError, match="read-only"):
-        _ensure_not_raw(Path("data/raw/scratch.json"), Layout(tmp_path))
+    with pytest.raises(ReadOnlyOutputError, match="read-only"):
+        ensure_not_raw(Path("data/raw/scratch.json"), raw_root=Layout(tmp_path).raw)
+
+
+def test_cluster_command_rejects_output_under_data_raw(
+    mini_layout: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from pfpred import cli
+    from pfpred.paths import Layout
+
+    layout = Layout(mini_layout)
+    output_path = layout.raw / "human_split.json"
+
+    def must_not_cluster(*_args, **_kwargs):
+        raise AssertionError("clustering must not run for read-only outputs")
+
+    monkeypatch.setattr(cli, "run_clustering", must_not_cluster)
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(["cluster", "--root", str(mini_layout), "--output", str(output_path)])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert str(output_path.resolve()) in captured.err
+    assert "is read-only" in captured.err
+    assert not output_path.exists()

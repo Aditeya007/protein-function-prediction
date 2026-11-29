@@ -4,7 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from pfpred.paths import DEFAULT_ROOT, Layout, repo_root, sha256_file
+from pfpred.paths import (
+    DEFAULT_ROOT,
+    Layout,
+    ReadOnlyOutputError,
+    ensure_not_raw,
+    repo_root,
+    sha256_file,
+)
 
 
 def test_default_root_contains_pyproject() -> None:
@@ -41,3 +48,25 @@ def test_sha256_file(tmp_path: Path) -> None:
     target = tmp_path / "abc.txt"
     target.write_bytes(b"abc")
     assert sha256_file(target) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+
+def test_ensure_not_raw_resolves_and_accepts_derived_paths(tmp_path: Path) -> None:
+    layout = Layout(tmp_path)
+    assert ensure_not_raw(layout.derived / "x.json", raw_root=layout.raw) == (
+        layout.derived / "x.json"
+    ).resolve()
+
+
+def test_ensure_not_raw_rejects_aliased_raw_paths(tmp_path: Path) -> None:
+    layout = Layout(tmp_path)
+    alias = layout.derived / ".." / "raw" / "x.json"
+
+    with pytest.raises(ReadOnlyOutputError, match="read-only"):
+        ensure_not_raw(alias, raw_root=layout.raw)
+
+
+def test_ensure_not_raw_does_not_confuse_prefixed_siblings(tmp_path: Path) -> None:
+    layout = Layout(tmp_path)
+    sibling = layout.data / "rawish" / "x.json"
+
+    assert ensure_not_raw(sibling, raw_root=layout.raw) == sibling.resolve()
