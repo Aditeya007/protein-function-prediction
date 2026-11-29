@@ -119,6 +119,9 @@ schema 3, 1,504,137 bytes, SHA-256
 - [x] Regression tests prove holdout labels cannot enter vocabulary selection.
 - [x] Artifact, CLI error, aspect validation, and output-path collision tests.
 - [x] Re-run `pytest` (170 tests) and `ruff check .` (clean) on Linux x86_64.
+- [x] Post-review hardening: shared read-only guard (exit 2), malformed-assignment
+      errors, duplicate-destination rejection, and coverage schema 4 carrying the
+      FASTA identity (`pytest`, 177 tests).
 
 **Measured vocabulary (min_count = 5).** 5,543 terms retained: MF 1,214;
 BP 3,519; CC 810. Annotation-pair coverage — MF: train 86.51%, validation
@@ -126,7 +129,8 @@ BP 3,519; CC 810. Annotation-pair coverage — MF: train 86.51%, validation
 95.41%. Generated from split SHA-256
 `d5ef27980bc100f82e1257de1da9781275c9c32ab047432cdf985fa52a81b6c3`
 on Linux x86_64 with MMseqs2 18-8cc5c. The vocabulary artifact is schema 2 and
-the coverage artifact schema 3; outputs are gitignored under `data/derived`.
+the coverage artifact schema 4 (it records the FASTA name and digest, so it can
+be tied to a FASTA on its own); outputs are gitignored under `data/derived`.
 
 Acceptance met: split JSON + vocabulary JSON + coverage report; no validation
 or test protein contributes to vocabulary selection; every retained term meets
