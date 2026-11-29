@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -92,7 +93,9 @@ def test_write_json_atomic_many_leaves_nothing_behind_when_staging_fails(
             raise RuntimeError("disk full while staging")
         original_dump(payload, handle, **kwargs)
 
-    monkeypatch.setattr(io_module.json, "dump", flaky_dump)
+    # Rebinding the io module's `json` name keeps the patch local to io.py,
+    # instead of mutating the shared stdlib module object process-wide.
+    monkeypatch.setattr(io_module, "json", SimpleNamespace(dump=flaky_dump))
 
     with pytest.raises(RuntimeError, match="disk full while staging"):
         write_json_atomic_many({first: {"a": 1}, second: {"b": 2}})

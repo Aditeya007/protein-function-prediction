@@ -520,6 +520,7 @@ def test_vocab_cli_passes_layout_fasta_to_builder(
     def fake_builder(
         annotation_path: Path,
         split_path: Path,
+        *,
         vocabulary_path: Path,
         coverage_path: Path,
         fasta_path: Path,
