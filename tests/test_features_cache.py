@@ -7,13 +7,8 @@ import pytest
 
 from pfpred.features.cache import CacheError, build_cache, validate_cache
 
-EXECUTION = {
-    "device": "cpu",
-    "precision": "cpu-fp32",
-    "python": "3",
-    "torch": "fake",
-    "transformers": "fake",
-}
+EXECUTION = {"device": "cpu", "precision": "cpu-fp32", "python": "3", "torch": "fake",
+             "transformers": "fake"}
 MODEL = {"id": "fake", "revision": "revision"}
 
 
@@ -39,15 +34,9 @@ def run(tmp_path, fake, **kwargs):
     fasta = tmp_path / "input.fasta"
     if not fasta.exists():
         fasta.write_text(">P1\nAA\n>P2\nAAA\n>P3\nA\n", encoding="utf8")
-    return build_cache(
-        fasta,
-        tmp_path / "cache",
-        fake,
-        execution=kwargs.pop("execution", EXECUTION),
-        model=MODEL,
-        shard_size=2,
-        **kwargs,
-    )
+    return build_cache(fasta, tmp_path / "cache", fake,
+                       execution=kwargs.pop("execution", EXECUTION),
+                       model=MODEL, shard_size=2, **kwargs)
 
 
 def test_clean_resume_and_assembly(tmp_path):
@@ -117,13 +106,8 @@ def test_corrupted_shard_is_regenerated(tmp_path, damage):
     else:
         from pfpred.paths import sha256_file
 
-        np.save(
-            path,
-            np.zeros(
-                (2, 3) if damage == "dtype" else (1, 3),
-                dtype=np.float32 if damage == "dtype" else np.float16,
-            ),
-        )
+        np.save(path, np.zeros((2, 3) if damage == "dtype" else (1, 3),
+                               dtype=np.float32 if damage == "dtype" else np.float16))
         entry["sha256"] = sha256_file(path)
     manifest_path.write_text(json.dumps(manifest))
     fake.calls.clear()

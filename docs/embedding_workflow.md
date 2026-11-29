@@ -7,6 +7,12 @@ requires Python 3.12 or newer and the locked `embed` extra. The locked Torch,
 CUDA and Transformers combination has not yet been validated on Colab; if it
 does not work with the runtime, stop and resolve compatibility explicitly.
 
+The notebook checks the FASTA against the SHA-256 in `docs/data_sources.md`
+and runs the read-only `pfpred preflight --fasta /path/to/input.fasta.gz` before
+smoke and full extraction. It reports unsupported residues by accession and
+checks whole sequences, including beyond the 1024-residue truncation. It never
+substitutes residues.
+
 Run the eight-record smoke test first. It verifies checksums, accession order,
 FP16 shape and finite values, then invokes the command again to check reuse.
 Smoke inputs and cache are separate from the full cache. The model cache and
@@ -21,5 +27,11 @@ The cache directory contains a manifest, checksummed FP16 NumPy shards,
 `embeddings.npy` and `accessions.json`. Each matrix row matches the accession
 at the same position in the JSON list. After disconnection, mount Drive and
 repeat the command with the same settings: verified shards are reused. Only
-one writer should use a cache at a time. Mounted Drive does not guarantee local
+one writer may use a cache at a time; no locking or concurrent-writer detection
+is implemented. Mounted Drive does not guarantee local
 filesystem durability; validate checksums after restart or transfer.
+
+Cache identity binds the FASTA digest, model configuration and revision,
+execution versions and precision, batch size, and shard size. Corrupt shards are
+recomputed; corrupt final files are reassembled from valid shards. A malformed
+manifest is rejected and requires manual investigation.

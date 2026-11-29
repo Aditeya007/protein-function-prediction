@@ -36,10 +36,8 @@ def _valid(path: Path, checksum: str, rows: int, dim: int) -> bool:
         if sha256_file(path) != checksum:
             return False
         array = np.load(path, mmap_mode="r", allow_pickle=False)
-        return (
-            array.dtype == np.float16
-            and array.shape == (rows, dim)
-            and bool(all(np.isfinite(array[i : i + 512]).all() for i in range(0, rows, 512)))
+        return array.dtype == np.float16 and array.shape == (rows, dim) and bool(
+            all(np.isfinite(array[i:i + 512]).all() for i in range(0, rows, 512))
         )
     except (OSError, ValueError, EOFError):
         return False
@@ -78,26 +76,20 @@ def validate_cache(directory: Path) -> dict[str, object]:
         identity = manifest["identity"]
         final = manifest["final"]
         rows, dim, size = final["rows"], identity["dimension"], identity["shard_size"]
-        if (
-            manifest["complete"] is not True
-            or identity["schema_version"] != SCHEMA_VERSION
-            or identity["dtype"] != "float16"
-            or any(type(v) is not int or v < 1 for v in (rows, dim, size))
-            or not isinstance(identity["execution"], dict)
-            or not isinstance(identity["model"], dict)
-        ):
+        if (manifest["complete"] is not True or identity["schema_version"] != SCHEMA_VERSION
+                or identity["dtype"] != "float16"
+                or any(type(v) is not int or v < 1 for v in (rows, dim, size))
+                or not isinstance(identity["execution"], dict)
+                or not isinstance(identity["model"], dict)):
             raise CacheError("invalid completed cache metadata")
         accessions_path = artifact("accessions.json")
         if sha256_file(accessions_path) != final["accessions_sha256"]:
             raise CacheError("accessions checksum mismatch")
         accessions = json.loads(accessions_path.read_text(encoding="utf8"))["accessions"]
-        if (
-            not isinstance(accessions, list)
-            or len(accessions) != rows
-            or any(not isinstance(a, str) or not a for a in accessions)
-            or len(set(accessions)) != rows
-            or _digest(accessions) != final["accession_order_sha256"]
-        ):
+        if (not isinstance(accessions, list) or len(accessions) != rows
+                or any(not isinstance(a, str) or not a for a in accessions)
+                or len(set(accessions)) != rows
+                or _digest(accessions) != final["accession_order_sha256"]):
             raise CacheError("invalid accession order or count")
         if not _valid(artifact("embeddings.npy"), final["embeddings_sha256"], rows, dim):
             raise CacheError("invalid final embeddings")
@@ -108,16 +100,12 @@ def validate_cache(directory: Path) -> dict[str, object]:
             entry = shards[str(start)]
             end = min(start + size, rows)
             name = f"shard-{start:08d}-{end:08d}.npy"
-            if (
-                entry["file"] != name
-                or entry["start"] != start
-                or entry["end"] != end
-                or entry["accessions_sha256"] != _digest(accessions[start:end])
-                or not isinstance(entry["sequences_sha256"], str)
-                or len(entry["sequences_sha256"]) != 64
-                or any(c not in "0123456789abcdef" for c in entry["sequences_sha256"])
-                or not _valid(artifact(name), entry["sha256"], end - start, dim)
-            ):
+            if (entry["file"] != name or entry["start"] != start or entry["end"] != end
+                    or entry["accessions_sha256"] != _digest(accessions[start:end])
+                    or not isinstance(entry["sequences_sha256"], str)
+                    or len(entry["sequences_sha256"]) != 64
+                    or any(c not in "0123456789abcdef" for c in entry["sequences_sha256"])
+                    or not _valid(artifact(name), entry["sha256"], end - start, dim)):
                 raise CacheError("invalid shard or accession alignment")
         return manifest
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -165,17 +153,10 @@ def build_cache(
     if fasta_path.is_relative_to(root):
         raise CacheError("cache root must not contain the input FASTA")
     source_hash = sha256_file(fasta_path)
-    identity = {
-        "schema_version": SCHEMA_VERSION,
-        "fasta_sha256": source_hash,
-        "embedder_key": embedder.cache_key(),
-        "name": embedder.name,
-        "dimension": embedder.dim,
-        "dtype": "float16",
-        "execution": execution,
-        "model": model,
-        "shard_size": shard_size,
-    }
+    identity = {"schema_version": SCHEMA_VERSION, "fasta_sha256": source_hash,
+                "embedder_key": embedder.cache_key(), "name": embedder.name,
+                "dimension": embedder.dim, "dtype": "float16", "execution": execution,
+                "model": model, "shard_size": shard_size}
     directory = root / _digest(identity)
     directory.mkdir(parents=True, exist_ok=True)
     manifest_path = directory / "manifest.json"
@@ -202,39 +183,27 @@ def build_cache(
         accession_hash = _digest(accessions[start:end])
         sequence_hash = _digest([p.sequence for p in batch])
         entry = manifest["shards"].get(key)
-        if not (
-            isinstance(entry, dict)
-            and entry.get("start") == start
-            and entry.get("end") == end
-            and entry.get("file") == name
-            and entry.get("accessions_sha256") == accession_hash
-            and entry.get("sequences_sha256") == sequence_hash
-            and isinstance(entry.get("sha256"), str)
-            and _valid(path, entry["sha256"], end - start, embedder.dim)
-        ):
+        if not (isinstance(entry, dict) and entry.get("start") == start
+                and entry.get("end") == end and entry.get("file") == name
+                and entry.get("accessions_sha256") == accession_hash
+                and entry.get("sequences_sha256") == sequence_hash
+                and isinstance(entry.get("sha256"), str)
+                and _valid(path, entry["sha256"], end - start, embedder.dim)):
             manifest["complete"] = False
             manifest["shards"].pop(key, None)
             write_json_atomic(manifest_path, manifest)
             values = embedder.transform([p.sequence for p in batch])
-            if (
-                not isinstance(values, np.ndarray)
-                or values.dtype != np.float16
-                or values.shape != (end - start, embedder.dim)
-                or not np.isfinite(values).all()
-            ):
+            if (not isinstance(values, np.ndarray) or values.dtype != np.float16
+                    or values.shape != (end - start, embedder.dim)
+                    or not np.isfinite(values).all()):
                 raise CacheError("embedder returned invalid FP16 vectors")
             _write_array(path, values)
             checksum = sha256_file(path)
             if not _valid(path, checksum, end - start, embedder.dim):
                 raise CacheError("written shard failed verification")
-            manifest["shards"][key] = {
-                "start": start,
-                "end": end,
-                "file": name,
-                "accessions_sha256": accession_hash,
-                "sequences_sha256": sequence_hash,
-                "sha256": checksum,
-            }
+            manifest["shards"][key] = {"start": start, "end": end, "file": name,
+                                       "accessions_sha256": accession_hash,
+                                       "sequences_sha256": sequence_hash, "sha256": checksum}
             write_json_atomic(manifest_path, manifest)
         batch.clear()
 
@@ -266,18 +235,14 @@ def build_cache(
     try:
         with tempfile.NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as handle:
             temporary = Path(handle.name)
-        matrix = np.lib.format.open_memmap(
-            temporary, mode="w+", dtype=np.float16, shape=(len(accessions), embedder.dim)
-        )
+        matrix = np.lib.format.open_memmap(temporary, mode="w+", dtype=np.float16,
+                                           shape=(len(accessions), embedder.dim))
         for start in range(0, len(accessions), shard_size):
             entry = manifest["shards"][str(start)]
             end = min(start + shard_size, len(accessions))
             path = directory / entry["file"]
-            if (
-                entry["end"] != end
-                or entry["accessions_sha256"] != _digest(accessions[start:end])
-                or not _valid(path, entry["sha256"], end - start, embedder.dim)
-            ):
+            if (entry["end"] != end or entry["accessions_sha256"] != _digest(accessions[start:end])
+                    or not _valid(path, entry["sha256"], end - start, embedder.dim)):
                 raise CacheError("shard failed final verification")
             matrix[start:end] = np.load(path, mmap_mode="r", allow_pickle=False)
         matrix.flush()
@@ -290,12 +255,9 @@ def build_cache(
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     write_json_atomic(directory / "accessions.json", {"accessions": accessions})
-    manifest["final"] = {
-        "rows": len(accessions),
-        "embeddings_sha256": checksum,
-        "accessions_sha256": sha256_file(directory / "accessions.json"),
-        "accession_order_sha256": _digest(accessions),
-    }
+    manifest["final"] = {"rows": len(accessions), "embeddings_sha256": checksum,
+                         "accessions_sha256": sha256_file(directory / "accessions.json"),
+                         "accession_order_sha256": _digest(accessions)}
     manifest["complete"] = True
     write_json_atomic(manifest_path, manifest)
     return directory

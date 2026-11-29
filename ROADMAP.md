@@ -15,7 +15,7 @@
 | 0 | Foundation: docs, environment, raw data | **Complete (2026-11-24)** |
 | 1 | Data adapters: human Swiss-Prot, CAFA6, evidence policy | **Complete (2026-11-25)** |
 | 2 | Splits and vocabulary: clusters, vocab | **Complete (2026-11-28)** |
-| 3 | ESM-2 embeddings: protocol, cache, Colab T4 | Not started |
+| 3 | ESM-2 embeddings: protocol, cache, Colab T4 | **Active** |
 | 4 | Track A baseline: LR + kNN, MF, micro/macro F1 | Not started |
 | 5 | Track B: full CAFA6, cafaeval, NK/LK/PK | Not started |
 | 6 | Extensions: MLP, BP/CC, ProtT5, hand-crafted, fine-tuning | Not started |
@@ -139,6 +139,13 @@ the five-training-protein threshold. Phase 2 is complete.
 ---
 
 ## Phase 3 — ESM-2 embeddings
+
+- [x] CPU implementation and synthetic CLI-to-cache recovery tests, including
+      checksums, accession order, interruption, resume, reuse and shard repair.
+- [x] Read-only residue preflight and notebook FASTA checksum gate; human input
+      preflight: 20,429 records, no unsupported residues.
+- [ ] Validate the locked environment, inference, resume and reproducibility on
+      Colab T4; generate and validate the complete human embedding cache.
 
 - `Embedder` protocol + ESM-2 650M implementation; mean-pool, truncate 1024.
 - Cache key: model id + revision + FASTA SHA-256 + pooling + max length.

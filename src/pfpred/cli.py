@@ -157,15 +157,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "vocab", help="build the train-only Track A GO vocabulary and coverage report"
     )
     vocab.add_argument(
-        "--root",
-        type=Path,
-        default=None,
+        "--root", type=Path, default=None,
         help="project root containing data/ (default: PFP_ROOT or the repository)",
     )
     vocab.add_argument(
-        "--min-count",
-        type=int,
-        default=DEFAULT_MIN_COUNT,
+        "--min-count", type=int, default=DEFAULT_MIN_COUNT,
         help=f"minimum distinct training proteins per GO term (default: {DEFAULT_MIN_COUNT})",
     )
     vocab.add_argument("--split", type=Path, default=None, help="split JSON path")
@@ -174,14 +170,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     vocab.add_argument("--coverage", type=Path, default=None, help="coverage JSON output path")
     fasta_options = vocab.add_mutually_exclusive_group()
     fasta_options.add_argument(
-        "--fasta",
-        type=Path,
-        default=None,
+        "--fasta", type=Path, default=None,
         help="source FASTA for split digest verification (default: Track A FASTA)",
     )
     fasta_options.add_argument(
-        "--skip-fasta-check",
-        action="store_true",
+        "--skip-fasta-check", action="store_true",
         help="explicitly skip verifying the split artifact against its source FASTA",
     )
 
@@ -233,10 +226,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw = args.raw_root or layout.raw
         if args.batch_size < 1 or args.shard_size < 1:
             parser.error("batch-size and shard-size must be positive")
-        if (
-            args.device != "cpu"
-            and args.device != "cuda"
-            and not (args.device.startswith("cuda:") and args.device[5:].isdigit())
+        if args.device != "cpu" and args.device != "cuda" and not (
+            args.device.startswith("cuda:") and args.device[5:].isdigit()
         ):
             parser.error("device must be cpu, cuda, or cuda:<index>")
         try:
@@ -256,52 +247,41 @@ def main(argv: Sequence[str] | None = None) -> int:
             execution = {
                 "device": args.device,
                 "precision": "cuda-fp16" if args.device.startswith("cuda") else "cpu-fp32",
-                "python": platform.python_version(),
-                "torch": str(torch.__version__),
+                "python": platform.python_version(), "torch": str(torch.__version__),
                 "transformers": str(transformers.__version__),
-                "batch_size": str(args.batch_size),
-                "pooling": "fp32",
+                "batch_size": str(args.batch_size), "pooling": "fp32",
             }
             directory = build_cache(
-                fasta,
-                root,
-                ESM2Embedder(device=args.device, batch_size=args.batch_size),
-                execution=execution,
-                model={"id": MODEL_ID, "revision": MODEL_REVISION},
-                shard_size=args.shard_size,
-                raw_root=raw,
+                fasta, root, ESM2Embedder(device=args.device, batch_size=args.batch_size),
+                execution=execution, model={"id": MODEL_ID, "revision": MODEL_REVISION},
+                shard_size=args.shard_size, raw_root=raw,
             )
             manifest = validate_cache(directory)
         except (OSError, ValueError, RuntimeError, ImportError, CacheError) as exc:
             print(f"error: embedding failed: {exc}", file=sys.stderr)
             return 1
-        print(
-            json.dumps(
-                {
-                    "directory": str(directory),
-                    "rows": manifest["final"]["rows"],
-                    "dimension": manifest["identity"]["dimension"],
-                    "dtype": manifest["identity"]["dtype"],
-                },
-                indent=2,
-            )
-        )
+        print(json.dumps({"directory": str(directory), "rows": manifest["final"]["rows"],
+                          "dimension": manifest["identity"]["dimension"],
+                          "dtype": manifest["identity"]["dtype"]}, indent=2))
         return 0
 
     if args.command == "vocab":
         split_path = args.split.expanduser().resolve() if args.split else layout.human_split
         annotation_path = (
             args.annotations.expanduser().resolve()
-            if args.annotations
-            else layout.human_annotations
+            if args.annotations else layout.human_annotations
         )
         vocabulary_path = (
-            args.output.expanduser().resolve() if args.output else layout.human_vocabulary
+            args.output.expanduser().resolve()
+            if args.output else layout.human_vocabulary
         )
         coverage_path = (
-            args.coverage.expanduser().resolve() if args.coverage else layout.human_coverage
+            args.coverage.expanduser().resolve()
+            if args.coverage else layout.human_coverage
         )
-        fasta_path = args.fasta.expanduser().resolve() if args.fasta else layout.human_fasta
+        fasta_path = (
+            args.fasta.expanduser().resolve() if args.fasta else layout.human_fasta
+        )
         try:
             ensure_not_raw(vocabulary_path, raw_root=layout.raw)
             ensure_not_raw(coverage_path, raw_root=layout.raw)
@@ -315,8 +295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         try:
             vocab_payload, coverage_payload = build_vocabulary_files(
-                annotation_path,
-                split_path,
+                annotation_path, split_path,
                 vocabulary_path=vocabulary_path,
                 coverage_path=coverage_path,
                 fasta_path=fasta_path,
@@ -328,13 +307,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(f"Wrote vocabulary to {vocabulary_path}")
         print(f"Wrote coverage report to {coverage_path}")
-        print(
-            json.dumps(
-                {aspect: item["term_count"] for aspect, item in vocab_payload["aspects"].items()},
-                indent=2,
-                sort_keys=True,
-            )
-        )
+        print(json.dumps({
+            aspect: item["term_count"]
+            for aspect, item in vocab_payload["aspects"].items()
+        }, indent=2, sort_keys=True))
         print(json.dumps(coverage_payload["aspects"], indent=2, sort_keys=True))
         return 0
 

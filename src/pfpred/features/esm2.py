@@ -35,14 +35,10 @@ class ESM2Embedder:
 
     def cache_key(self) -> str:
         config = {
-            "model": MODEL_ID,
-            "revision": MODEL_REVISION,
-            "max_residues": MAX_RESIDUES,
-            "truncation": "prefix",
-            "pooling": "residue_mean_fp32",
-            "output": "float16",
-            "selenocysteine": "preserve",
-            "schema": 1,
+            "model": MODEL_ID, "revision": MODEL_REVISION,
+            "max_residues": MAX_RESIDUES, "truncation": "prefix",
+            "pooling": "residue_mean_fp32", "output": "float16",
+            "selenocysteine": "preserve", "schema": 1,
         }
         return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
@@ -56,11 +52,8 @@ class ESM2Embedder:
         tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
         for residue in ("U", *sorted(ALPHABET - {"U"})):
             ids = tokenizer(residue, add_special_tokens=False)["input_ids"]
-            if (
-                len(ids) != 1
-                or ids[0] == tokenizer.unk_token_id
-                or ids[0] in tokenizer.all_special_ids
-            ):
+            if (len(ids) != 1 or ids[0] == tokenizer.unk_token_id
+                    or ids[0] in tokenizer.all_special_ids):
                 raise ValueError(f"tokenizer cannot represent {residue} as a residue")
         model = AutoModel.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
         if model.config.hidden_size != self.dim:
@@ -85,12 +78,9 @@ class ESM2Embedder:
 
         output = []
         for start in range(0, len(sequences), self.batch_size):
-            batch = [s[:MAX_RESIDUES] for s in sequences[start : start + self.batch_size]]
+            batch = [s[:MAX_RESIDUES] for s in sequences[start:start + self.batch_size]]
             tokens = self._tokenizer(
-                batch,
-                padding=True,
-                return_tensors="pt",
-                return_special_tokens_mask=True,
+                batch, padding=True, return_tensors="pt", return_special_tokens_mask=True,
             )
             mask = tokens.pop("special_tokens_mask")
             residue_mask = tokens["attention_mask"].bool() & ~mask.bool()

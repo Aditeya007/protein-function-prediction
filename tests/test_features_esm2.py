@@ -20,16 +20,14 @@ class FakeTokenizer:
             return {"input_ids": [5] if inputs in esm2.ALPHABET else [99]}
         import torch
 
-        rows = [[0] + [5 if c == "U" else 3 if c == "A" else 4 for c in s] + [2] for s in inputs]
+        rows = [[0] + [5 if c == "U" else 3 if c == "A" else 4 for c in s] + [2]
+                for s in inputs]
         width = max(map(len, rows))
         ids = [r + [1] * (width - len(r)) for r in rows]
         attention = [[int(x != 1) for x in r] for r in ids]
         special = [[int(x in self.all_special_ids) for x in r] for r in ids]
-        return {
-            "input_ids": torch.tensor(ids),
-            "attention_mask": torch.tensor(attention),
-            "special_tokens_mask": torch.tensor(special),
-        }
+        return {"input_ids": torch.tensor(ids), "attention_mask": torch.tensor(attention),
+                "special_tokens_mask": torch.tensor(special)}
 
 
 class FakeModel:
@@ -152,9 +150,8 @@ def test_model_loads_frozen_eval_with_pinned_revision(monkeypatch) -> None:
     embedder._load()
     embedder._load()
     assert model.frozen is False and model.evaluated and model.device == "cpu"
-    assert calls == [
-        (name, esm2.MODEL_ID, {"revision": esm2.MODEL_REVISION}) for name in ("tokenizer", "model")
-    ]
+    assert calls == [(name, esm2.MODEL_ID, {"revision": esm2.MODEL_REVISION})
+                     for name in ("tokenizer", "model")]
 
 
 def test_model_rejects_wrong_dimension(monkeypatch) -> None:
@@ -176,6 +173,7 @@ def test_tokenizer_rejects_unsupported_u(monkeypatch, ids) -> None:
     with pytest.raises(ValueError, match="represent U"):
         ESM2Embedder(device="cpu")._load()
     assert [call[0] for call in calls] == ["tokenizer"]
+
 
 
 def test_tokenizer_rejects_unsupported_ambiguous_residue(monkeypatch) -> None:
@@ -209,14 +207,11 @@ def test_rejects_incorrect_residue_count() -> None:
         embedder.transform(["AU"])
 
 
-@pytest.mark.parametrize(
-    ("value", "message"),
-    [
-        (float("nan"), "pooled FP32"),
-        (float("inf"), "pooled FP32"),
-        (70000.0, "FP16 conversion"),
-    ],
-)
+@pytest.mark.parametrize(("value", "message"), [
+    (float("nan"), "pooled FP32"),
+    (float("inf"), "pooled FP32"),
+    (70000.0, "FP16 conversion"),
+])
 def test_rejects_nonfinite_embeddings(value, message) -> None:
     torch = pytest.importorskip("torch")
 
