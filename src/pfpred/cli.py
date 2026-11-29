@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -184,8 +185,81 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="explicitly skip verifying the split artifact against its source FASTA",
     )
 
+    embed = subparsers.add_parser("embed", help="create resumable ESM-2 embeddings")
+    embed.add_argument("--root", type=Path, default=None)
+    embed.add_argument("--fasta", type=Path, default=None)
+    embed.add_argument("--cache-root", type=Path, default=None)
+    embed.add_argument("--raw-root", type=Path, default=None)
+    embed.add_argument("--device", default="cuda")
+    embed.add_argument("--batch-size", type=int, default=1)
+    embed.add_argument("--shard-size", type=int, default=512)
+
     args = parser.parse_args(argv)
     layout = Layout(args.root.expanduser().resolve()) if args.root else Layout.from_env()
+
+    if args.command == "embed":
+        from pfpred.features.cache import CacheError, build_cache, validate_cache
+        from pfpred.features.esm2 import MODEL_ID, MODEL_REVISION, ESM2Embedder
+
+        fasta = args.fasta or layout.human_fasta
+        root = args.cache_root or layout.derived / "embeddings"
+        raw = args.raw_root or layout.raw
+        if args.batch_size < 1 or args.shard_size < 1:
+            parser.error("batch-size and shard-size must be positive")
+        if (
+            args.device != "cpu"
+            and args.device != "cuda"
+            and not (args.device.startswith("cuda:") and args.device[5:].isdigit())
+        ):
+            parser.error("device must be cpu, cuda, or cuda:<index>")
+        try:
+            ensure_not_raw(root, raw_root=layout.raw)
+            ensure_not_raw(root, raw_root=raw)
+            if not fasta.is_file():
+                raise FileNotFoundError(f"FASTA not found: {fasta}")
+            import torch
+            import transformers
+
+            if args.device.startswith("cuda"):
+                if not torch.cuda.is_available():
+                    raise RuntimeError("CUDA is unavailable")
+                index = int(args.device[5:]) if ":" in args.device else 0
+                if index >= torch.cuda.device_count():
+                    raise RuntimeError(f"CUDA device index {index} is unavailable")
+            execution = {
+                "device": args.device,
+                "precision": "cuda-fp16" if args.device.startswith("cuda") else "cpu-fp32",
+                "python": platform.python_version(),
+                "torch": str(torch.__version__),
+                "transformers": str(transformers.__version__),
+                "batch_size": str(args.batch_size),
+                "pooling": "fp32",
+            }
+            directory = build_cache(
+                fasta,
+                root,
+                ESM2Embedder(device=args.device, batch_size=args.batch_size),
+                execution=execution,
+                model={"id": MODEL_ID, "revision": MODEL_REVISION},
+                shard_size=args.shard_size,
+                raw_root=raw,
+            )
+            manifest = validate_cache(directory)
+        except (OSError, ValueError, RuntimeError, ImportError, CacheError) as exc:
+            print(f"error: embedding failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "directory": str(directory),
+                    "rows": manifest["final"]["rows"],
+                    "dimension": manifest["identity"]["dimension"],
+                    "dtype": manifest["identity"]["dtype"],
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     if args.command == "vocab":
         split_path = args.split.expanduser().resolve() if args.split else layout.human_split
