@@ -16,7 +16,7 @@ from pfpred.uniprot import read_annotations
 
 DEFAULT_MIN_COUNT = 5
 VOCABULARY_SCHEMA_VERSION = 2
-COVERAGE_SCHEMA_VERSION = 3
+COVERAGE_SCHEMA_VERSION = 4
 ASPECT_NAMES = {"F": "MF", "P": "BP", "C": "CC"}
 ASPECT_ORDER = ("F", "P", "C")
 
@@ -150,6 +150,31 @@ def _validate_distinct_paths(
         reverse[path] = label
 
 
+def _shared_metadata(
+    split_payload: Mapping[str, object],
+    *,
+    verify_fasta: bool,
+    min_count: int,
+    split_digest: str,
+    annotation_digest: str,
+) -> dict[str, object]:
+    """Return metadata the vocabulary and coverage artifacts must agree on."""
+    return {
+        "track": "A",
+        "dataset": split_payload.get("dataset"),
+        "evidence_policy": {
+            "name": CURATED.name,
+            "excluded": sorted(CURATED.excluded),
+        },
+        "fasta_verified": bool(verify_fasta),
+        "min_count": int(min_count),
+        "split_sha256": split_digest,
+        "annotations_sha256": annotation_digest,
+        "input_fasta": split_payload.get("input_fasta"),
+        "input_fasta_sha256": split_payload.get("input_sha256"),
+    }
+
+
 def build_vocabulary_files(
     annotation_path: Path,
     split_path: Path,
@@ -201,30 +226,34 @@ def build_vocabulary_files(
         )
     split_digest = sha256_file(split_path)
     annotation_digest = sha256_file(annotation_path)
+    shared = _shared_metadata(
+        split_payload,
+        verify_fasta=verify_fasta,
+        min_count=min_count,
+        split_digest=split_digest,
+        annotation_digest=annotation_digest,
+    )
     vocab_payload: dict[str, object] = {
         "schema_version": VOCABULARY_SCHEMA_VERSION,
-        "track": "A",
-        "dataset": split_payload.get("dataset"),
-        "evidence_policy": {
-            "name": CURATED.name,
-            "excluded": sorted(CURATED.excluded),
-        },
+        "track": shared["track"],
+        "dataset": shared["dataset"],
+        "evidence_policy": shared["evidence_policy"],
         "selection": {
-            "min_count": int(min_count),
+            "min_count": shared["min_count"],
             "count_unit": "distinct training proteins per GO term",
             "ancestor_propagation": False,
             "fit_split": "train",
         },
         "provenance": {
             "split_file": split_path.name,
-            "split_sha256": split_digest,
-            "input_fasta": split_payload.get("input_fasta"),
-            "input_fasta_sha256": split_payload.get("input_sha256"),
+            "split_sha256": shared["split_sha256"],
+            "input_fasta": shared["input_fasta"],
+            "input_fasta_sha256": shared["input_fasta_sha256"],
             "platform": split_payload.get("platform"),
             "mmseqs": split_payload.get("mmseqs"),
             "annotations_file": annotation_path.name,
-            "annotations_sha256": annotation_digest,
-            "fasta_verified": bool(verify_fasta),
+            "annotations_sha256": shared["annotations_sha256"],
+            "fasta_verified": shared["fasta_verified"],
         },
         "aspects": {
             aspect: {
@@ -237,16 +266,7 @@ def build_vocabulary_files(
     }
     coverage_payload: dict[str, object] = {
         "schema_version": COVERAGE_SCHEMA_VERSION,
-        "track": "A",
-        "dataset": split_payload.get("dataset"),
-        "evidence_policy": {
-            "name": CURATED.name,
-            "excluded": sorted(CURATED.excluded),
-        },
-        "fasta_verified": bool(verify_fasta),
-        "min_count": int(min_count),
-        "split_sha256": split_digest,
-        "annotations_sha256": annotation_digest,
+        **shared,
         "aspects": coverage,
     }
     write_json_atomic_many({

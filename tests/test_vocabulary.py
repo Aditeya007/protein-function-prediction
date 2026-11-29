@@ -318,9 +318,10 @@ def test_build_vocabulary_files_writes_outputs_and_provenance(
 
     assert set(coverage_payload) == {
         "schema_version", "track", "dataset", "evidence_policy", "fasta_verified",
-        "min_count", "split_sha256", "annotations_sha256", "aspects",
+        "min_count", "split_sha256", "annotations_sha256", "input_fasta",
+        "input_fasta_sha256", "aspects",
     }
-    assert coverage_payload["schema_version"] == COVERAGE_SCHEMA_VERSION == 3
+    assert coverage_payload["schema_version"] == COVERAGE_SCHEMA_VERSION == 4
     assert coverage_payload["track"] == "A"
     assert coverage_payload["dataset"] == "Human Swiss-Prot 2026_04"
     assert coverage_payload["evidence_policy"] == {
@@ -331,6 +332,16 @@ def test_build_vocabulary_files_writes_outputs_and_provenance(
     assert coverage_payload["min_count"] == 5
     assert coverage_payload["split_sha256"] == "2" * 64
     assert coverage_payload["annotations_sha256"] == "1" * 64
+    assert coverage_payload["input_fasta"] == fasta_path.name
+    assert coverage_payload["input_fasta_sha256"] == "a" * 64
+    for key in ("track", "dataset", "evidence_policy"):
+        assert coverage_payload[key] == vocab_payload[key]
+    assert coverage_payload["fasta_verified"] == provenance["fasta_verified"]
+    assert coverage_payload["min_count"] == vocab_payload["selection"]["min_count"]
+    assert coverage_payload["split_sha256"] == provenance["split_sha256"]
+    assert coverage_payload["annotations_sha256"] == provenance["annotations_sha256"]
+    assert coverage_payload["input_fasta"] == provenance["input_fasta"]
+    assert coverage_payload["input_fasta_sha256"] == provenance["input_fasta_sha256"]
     assert set(coverage_payload["aspects"]) == {"F", "P", "C"}
     f_coverage = coverage_payload["aspects"]["F"]
     assert set(f_coverage) == {
