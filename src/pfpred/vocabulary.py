@@ -172,10 +172,14 @@ def build_vocabulary_files(
     assignments_raw = split_payload.get("assignments")
     if not isinstance(assignments_raw, dict):
         raise VocabularyError("split payload assignments must be an object")
-    assignments = {
-        accession: item["split"]
-        for accession, item in assignments_raw.items()
-    }
+    assignments: dict[str, str] = {}
+    for accession, item in assignments_raw.items():
+        if not isinstance(item, dict):
+            raise VocabularyError(f"split assignment for {accession!r} must be an object")
+        split_name = item.get("split")
+        if not isinstance(split_name, str):
+            raise VocabularyError(f"split assignment for {accession!r} is missing a split")
+        assignments[accession] = split_name
 
     vocabularies, coverage = build_vocabulary(
         read_annotations(annotation_path), assignments, min_count=min_count

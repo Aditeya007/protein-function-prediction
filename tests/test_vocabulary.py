@@ -394,18 +394,27 @@ def test_build_vocabulary_files_controls_fasta_verification(
     assert coverage_payload["fasta_verified"] is verify_fasta
 
 
-def test_build_vocabulary_files_rejects_non_mapping_assignments(
+@pytest.mark.parametrize(
+    ("assignments", "message"),
+    [
+        (["P1"], "assignments must be an object"),
+        ({"P1": "train"}, "split assignment for 'P1' must be an object"),
+        ({"P1": {}}, "split assignment for 'P1' is missing a split"),
+    ],
+)
+def test_build_vocabulary_files_rejects_malformed_assignments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    assignments: object, message: str,
 ) -> None:
     paths = [tmp_path / name for name in (
         "annotations.tsv.gz", "split.json", "fasta.gz", "vocabulary.json", "coverage.json",
     )]
     monkeypatch.setattr(
         vocabulary_module, "load_split",
-        lambda *_args, **_kwargs: {"track": "A", "assignments": ["P1"]},
+        lambda *_args, **_kwargs: {"track": "A", "assignments": assignments},
     )
 
-    with pytest.raises(VocabularyError, match="assignments must be an object"):
+    with pytest.raises(VocabularyError, match=re.escape(message)):
         build_vocabulary_files(
             paths[0], paths[1],
             vocabulary_path=paths[3], coverage_path=paths[4],
