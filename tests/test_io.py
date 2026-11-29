@@ -128,3 +128,14 @@ def test_write_json_atomic_many_replace_failure_leaves_no_temporaries(
     assert leftovers == []
     assert first.exists()
     assert not second.exists()
+
+
+def test_write_json_atomic_many_rejects_aliased_destinations(tmp_path: Path) -> None:
+    destination = tmp_path / "a.json"
+    alias = tmp_path / "sub" / ".." / "a.json"
+
+    with pytest.raises(ValueError, match="duplicate destination path"):
+        write_json_atomic_many({destination: {"a": 1}, alias: {"a": 2}})
+
+    assert not destination.exists()
+    assert not list(tmp_path.rglob("*.tmp"))

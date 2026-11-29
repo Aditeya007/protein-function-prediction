@@ -46,18 +46,24 @@ def write_json_atomic_many(items: Mapping[Path, Mapping[str, object]]) -> None:
     replacing can still leave some destinations updated and others not; the
     cleanup below only guarantees that no temporary file survives.
 
-    Keys must be distinct, already-resolved destination paths.
+    Destinations are resolved, so two keys that name the same file are rejected
+    instead of one silently overwriting the other.
     """
     staged: list[tuple[Path, Path]] = []
+    seen: set[Path] = set()
     try:
         for path, payload in items.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
+            destination = path.expanduser().resolve()
+            if destination in seen:
+                raise ValueError(f"duplicate destination path: {destination}")
+            seen.add(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent,
-                prefix=f".{path.name}.", suffix=".tmp", delete=False,
+                mode="w", encoding="utf-8", dir=destination.parent,
+                prefix=f".{destination.name}.", suffix=".tmp", delete=False,
             ) as handle:
                 temporary = Path(handle.name)
-                staged.append((temporary, path))
+                staged.append((temporary, destination))
                 json.dump(payload, handle, indent=2, sort_keys=True)
                 handle.write("\n")
         for temporary, path in staged:
