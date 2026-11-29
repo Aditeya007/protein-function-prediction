@@ -29,11 +29,12 @@ class Embedder(Protocol):
         ...
 
     def cache_key(self) -> str:
-        """Return the cache key for this representation and its input data.
+        """Return a key identifying the representation configuration.
 
-        ESM-2 keys include model ID, revision, FASTA SHA-256, pooling, and
-        maximum length. The implementation is responsible for binding these
-        values before returning a key.
+        The cache layer combines this key with the input FASTA SHA-256 and
+        execution provenance to form the complete cache identity. ESM-2's
+        configuration key includes model ID, revision, pooling, and maximum
+        length.
         """
         ...
 

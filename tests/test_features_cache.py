@@ -161,6 +161,30 @@ def test_final_corruption_rebuilds_without_inference(tmp_path, name):
     validate_cache(directory)
 
 
+def test_inconsistent_final_matrix_is_rejected_and_rebuilt(tmp_path):
+    from pfpred.paths import sha256_file
+
+    fake = Fake()
+    directory = run(tmp_path, fake)
+    final_path = directory / "embeddings.npy"
+    matrix = np.load(final_path)
+    matrix[2, 0] = 42
+    np.save(final_path, matrix)
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["final"]["embeddings_sha256"] = sha256_file(final_path)
+    manifest_path.write_text(json.dumps(manifest))
+    before = {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()}
+    with pytest.raises(CacheError, match="final embeddings differ from shard"):
+        validate_cache(directory)
+    assert before == {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()}
+    fake.calls.clear()
+    assert run(tmp_path, fake) == directory
+    assert fake.calls == []
+    validate_cache(directory)
+    np.testing.assert_array_equal(np.load(final_path)[:, 0], [2, 3, 1])
+
+
 @pytest.mark.parametrize("damage", ["incomplete", "rows", "path"])
 def test_invalid_manifest_metadata(tmp_path, damage):
     directory = run(tmp_path, Fake())
@@ -172,6 +196,61 @@ def test_invalid_manifest_metadata(tmp_path, damage):
         manifest["final"]["rows"] = True
     else:
         manifest["shards"]["0"]["file"] = "../outside.npy"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError):
+        validate_cache(directory)
+
+
+@pytest.mark.parametrize(("section", "key"), [
+    (None, "schema_version"), (None, "fasta_sha256"), (None, "embedder_key"),
+    (None, "name"), (None, "dimension"), (None, "dtype"), (None, "shard_size"),
+    ("model", "id"), ("model", "revision"), ("execution", "device"),
+    ("execution", "precision"), ("execution", "python"), ("execution", "torch"),
+    ("execution", "transformers"),
+])
+@pytest.mark.parametrize("damage", ["missing", "wrong_type"])
+def test_invalid_identity_provenance_is_rejected(tmp_path, section, key, damage):
+    directory = run(tmp_path, Fake())
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    identity = manifest["identity"]
+    fields = identity[section] if section else identity
+    if damage == "missing":
+        del fields[key]
+    else:
+        fields[key] = {} if key not in ("dimension", "shard_size", "schema_version") else True
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError):
+        validate_cache(directory)
+
+
+@pytest.mark.parametrize("change", [
+    {"device": "cuda", "precision": "cpu-fp32"},
+    {"device": "cuda:invalid", "precision": "cuda-fp16"},
+    {"device": "cpu", "precision": "cuda-fp16"},
+])
+def test_invalid_execution_provenance_is_rejected(tmp_path, change):
+    directory = run(tmp_path, Fake())
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["identity"]["execution"].update(change)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError):
+        validate_cache(directory)
+
+
+@pytest.mark.parametrize(("section", "key", "value"), [
+    (None, "fasta_sha256", "z" * 64), (None, "embedder_key", ""),
+    ("model", "revision", " "), ("execution", "python", ""),
+    (None, "model", []), (None, "execution", None),
+])
+def test_malformed_identity_values_are_rejected(tmp_path, section, key, value):
+    directory = run(tmp_path, Fake())
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    identity = manifest["identity"]
+    fields = identity[section] if section else identity
+    fields[key] = value
     path.write_text(json.dumps(manifest))
     with pytest.raises(CacheError):
         validate_cache(directory)

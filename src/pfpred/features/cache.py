@@ -31,6 +31,38 @@ def _digest(value: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _validate_identity(identity: object) -> None:
+    if not isinstance(identity, dict):
+        raise CacheError("invalid cache identity")
+    if (type(identity.get("schema_version")) is not int
+            or identity["schema_version"] != SCHEMA_VERSION):
+        raise CacheError("invalid cache schema")
+    for key in ("name", "embedder_key"):
+        if not isinstance(identity.get(key), str) or not identity[key].strip():
+            raise CacheError(f"invalid identity field: {key}")
+    digest = identity.get("fasta_sha256")
+    if (not isinstance(digest, str) or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)):
+        raise CacheError("invalid FASTA digest")
+    if identity.get("dtype") != "float16":
+        raise CacheError("invalid cache dtype")
+    if any(type(identity.get(key)) is not int or identity[key] < 1
+           for key in ("dimension", "shard_size")):
+        raise CacheError("invalid cache dimensions")
+    model, execution = identity.get("model"), identity.get("execution")
+    if not isinstance(model, dict) or not isinstance(execution, dict):
+        raise CacheError("invalid provenance")
+    for values, keys in ((model, ("id", "revision")),
+                         (execution, ("device", "precision", "python", "torch", "transformers"))):
+        if any(not isinstance(values.get(key), str) or not values[key].strip() for key in keys):
+            raise CacheError("missing or invalid provenance field")
+    device, precision = execution["device"], execution["precision"]
+    if not ((precision == "cpu-fp32" and device == "cpu") or
+            (precision == "cuda-fp16" and (device == "cuda" or
+             (device.startswith("cuda:") and device[5:].isdigit())))):
+        raise CacheError("device and precision do not agree")
+
+
 def _valid(path: Path, checksum: str, rows: int, dim: int) -> bool:
     try:
         if sha256_file(path) != checksum:
@@ -75,12 +107,9 @@ def validate_cache(directory: Path) -> dict[str, object]:
         manifest = json.loads(artifact("manifest.json").read_text(encoding="utf8"))
         identity = manifest["identity"]
         final = manifest["final"]
+        _validate_identity(identity)
         rows, dim, size = final["rows"], identity["dimension"], identity["shard_size"]
-        if (manifest["complete"] is not True or identity["schema_version"] != SCHEMA_VERSION
-                or identity["dtype"] != "float16"
-                or any(type(v) is not int or v < 1 for v in (rows, dim, size))
-                or not isinstance(identity["execution"], dict)
-                or not isinstance(identity["model"], dict)):
+        if manifest["complete"] is not True or type(rows) is not int or rows < 1:
             raise CacheError("invalid completed cache metadata")
         accessions_path = artifact("accessions.json")
         if sha256_file(accessions_path) != final["accessions_sha256"]:
@@ -93,6 +122,7 @@ def validate_cache(directory: Path) -> dict[str, object]:
             raise CacheError("invalid accession order or count")
         if not _valid(artifact("embeddings.npy"), final["embeddings_sha256"], rows, dim):
             raise CacheError("invalid final embeddings")
+        matrix = np.load(artifact("embeddings.npy"), mmap_mode="r", allow_pickle=False)
         shards = manifest["shards"]
         if set(shards) != {str(i) for i in range(0, rows, size)}:
             raise CacheError("invalid shard coverage")
@@ -107,6 +137,11 @@ def validate_cache(directory: Path) -> dict[str, object]:
                     or any(c not in "0123456789abcdef" for c in entry["sequences_sha256"])
                     or not _valid(artifact(name), entry["sha256"], end - start, dim)):
                 raise CacheError("invalid shard or accession alignment")
+            shard = np.load(artifact(name), mmap_mode="r", allow_pickle=False)
+            for offset in range(0, end - start, 512):
+                stop = min(offset + 512, end - start)
+                if not np.array_equal(matrix[start + offset:start + stop], shard[offset:stop]):
+                    raise CacheError("final embeddings differ from shard")
         return manifest
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CacheError(f"invalid or incomplete cache: {exc}") from exc
@@ -157,6 +192,7 @@ def build_cache(
                 "embedder_key": embedder.cache_key(), "name": embedder.name,
                 "dimension": embedder.dim, "dtype": "float16", "execution": execution,
                 "model": model, "shard_size": shard_size}
+    _validate_identity(identity)
     directory = root / _digest(identity)
     directory.mkdir(parents=True, exist_ok=True)
     manifest_path = directory / "manifest.json"
