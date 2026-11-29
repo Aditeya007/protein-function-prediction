@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from pfpred.features.cache import CacheError, build_cache, validate_cache
+
+EXECUTION = {
+    "device": "cpu",
+    "precision": "cpu-fp32",
+    "python": "3",
+    "torch": "fake",
+    "transformers": "fake",
+}
+MODEL = {"id": "fake", "revision": "revision"}
+
+
+class Fake:
+    name = "fake"
+    dim = 3
+
+    def __init__(self):
+        self.calls = []
+        self.fail = False
+
+    def cache_key(self):
+        return "config"
+
+    def transform(self, sequences):
+        self.calls.append(list(sequences))
+        if self.fail and len(self.calls) == 2:
+            raise RuntimeError("interrupted")
+        return np.array([[len(s)] * self.dim for s in sequences], dtype=np.float16)
+
+
+def run(tmp_path, fake, **kwargs):
+    fasta = tmp_path / "input.fasta"
+    if not fasta.exists():
+        fasta.write_text(">P1\nAA\n>P2\nAAA\n>P3\nA\n", encoding="utf8")
+    return build_cache(
+        fasta,
+        tmp_path / "cache",
+        fake,
+        execution=kwargs.pop("execution", EXECUTION),
+        model=MODEL,
+        shard_size=2,
+        **kwargs,
+    )
+
+
+def test_clean_resume_and_assembly(tmp_path):
+    fake = Fake()
+    directory = run(tmp_path, fake)
+    assert fake.calls == [["AA", "AAA"], ["A"]]
+    np.testing.assert_array_equal(np.load(directory / "embeddings.npy")[:, 0], [2, 3, 1])
+    assert json.loads((directory / "accessions.json").read_text())["accessions"] == [
+        "P1",
+        "P2",
+        "P3",
+    ]
+    assert json.loads((directory / "manifest.json").read_text())["complete"] is True
+    fake.calls.clear()
+    assert run(tmp_path, fake) == directory
+    assert fake.calls == []
+
+
+def test_interrupt_resume(tmp_path):
+    fake = Fake()
+    fake.fail = True
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run(tmp_path, fake)
+    fake.fail = False
+    fake.calls.clear()
+    run(tmp_path, fake)
+    assert fake.calls == [["A"]]
+
+
+@pytest.mark.parametrize("damage", ["checksum", "dtype", "shape", "alignment"])
+def test_corrupted_shard_is_regenerated(tmp_path, damage):
+    fake = Fake()
+    directory = run(tmp_path, fake)
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    entry = manifest["shards"]["0"]
+    path = directory / entry["file"]
+    if damage == "alignment":
+        entry["accessions_sha256"] = "wrong"
+    elif damage == "checksum":
+        path.write_bytes(b"broken")
+    else:
+        from pfpred.paths import sha256_file
+
+        np.save(
+            path,
+            np.zeros(
+                (2, 3) if damage == "dtype" else (1, 3),
+                dtype=np.float32 if damage == "dtype" else np.float16,
+            ),
+        )
+        entry["sha256"] = sha256_file(path)
+    manifest_path.write_text(json.dumps(manifest))
+    fake.calls.clear()
+    run(tmp_path, fake)
+    assert fake.calls == [["AA", "AAA"]]
+
+
+def test_identity_changes_and_duplicates_rejected(tmp_path):
+    fake = Fake()
+    first = run(tmp_path, fake)
+    second = run(tmp_path, fake, execution={**EXECUTION, "torch": "other"})
+    assert first != second
+    (tmp_path / "input.fasta").write_text(">P1\nA\n>P1\nA\n", encoding="utf8")
+    with pytest.raises(CacheError, match="duplicate"):
+        run(tmp_path, fake)
+
+
+def test_fasta_and_embedder_configuration_change_identity(tmp_path):
+    fake = Fake()
+    first = run(tmp_path, fake)
+    fake.cache_key = lambda: "different"
+    second = run(tmp_path, fake)
+    assert first != second
+    (tmp_path / "input.fasta").write_text(">P1\nAAAA\n", encoding="utf8")
+    assert run(tmp_path, fake) != second
+
+
+def test_completed_fast_path_does_not_write(tmp_path, monkeypatch):
+    from pfpred.features import cache
+
+    directory = run(tmp_path, Fake())
+    validate_cache(directory)
+
+    def fail(*args, **kwargs):
+        pytest.fail("completed cache was rewritten")
+
+    monkeypatch.setattr(cache, "write_json_atomic", fail)
+    assert run(tmp_path, Fake()) == directory
+
+
+@pytest.mark.parametrize("name", ["embeddings.npy", "accessions.json"])
+def test_final_corruption_rebuilds_without_inference(tmp_path, name):
+    fake = Fake()
+    directory = run(tmp_path, fake)
+    (directory / name).write_bytes(b"broken")
+    with pytest.raises(CacheError):
+        validate_cache(directory)
+    fake.calls.clear()
+    run(tmp_path, fake)
+    assert fake.calls == []
+    validate_cache(directory)
+
+
+@pytest.mark.parametrize("damage", ["incomplete", "rows", "path"])
+def test_invalid_manifest_metadata(tmp_path, damage):
+    directory = run(tmp_path, Fake())
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if damage == "incomplete":
+        manifest["complete"] = False
+    elif damage == "rows":
+        manifest["final"]["rows"] = True
+    else:
+        manifest["shards"]["0"]["file"] = "../outside.npy"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError):
+        validate_cache(directory)
+
+
+def test_final_assembly_interruption_resumes(tmp_path, monkeypatch):
+    from pfpred.features import cache
+
+    original = cache.write_json_atomic
+
+    def interrupted(path, payload):
+        if path.name == "accessions.json":
+            raise RuntimeError("interrupted final assembly")
+        original(path, payload)
+
+    fake = Fake()
+    monkeypatch.setattr(cache, "write_json_atomic", interrupted)
+    with pytest.raises(RuntimeError):
+        run(tmp_path, fake)
+    monkeypatch.setattr(cache, "write_json_atomic", original)
+    fake.calls.clear()
+    validate_cache(run(tmp_path, fake))
+    assert fake.calls == []
