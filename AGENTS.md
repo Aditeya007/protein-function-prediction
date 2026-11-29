@@ -1,7 +1,7 @@
 # AGENTS.md — Operating Manual for the Rebuild
 
 > **Project:** sequence-only protein function prediction.
-> **Branch:** `rebuild` (orphan branch; `main` is the previous attempt and is
+> **Branch:** `main` (orphan branch; `archive` is the previous attempt and is
 > reference only).
 > **Companions:** `ROADMAP.md` is the single owner of phase status, milestones,
 > locked decisions, and measured facts. `PLAN.md` is an optional local working

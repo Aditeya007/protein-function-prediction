@@ -1,7 +1,7 @@
 # ROADMAP.md — Milestones, Locked Decisions, Measured Facts
 
-> Durable phase-level view. Last updated: 2026-11-28.
-> Branch: `rebuild` (orphan, fresh history). `main` is the previous attempt and
+> Durable phase-level view. Last updated: 2026-11-29.
+> Branch: `main` (orphan, fresh history). `archive` is the previous attempt and
 > is reference only.
 > `PLAN.md` is an optional local (untracked) commit-level checklist; `AGENTS.md`
 > holds operating rules.
@@ -24,7 +24,7 @@
 
 ## Phase 0 — Foundation (complete, 2026-11-24)
 
-- [x] Orphan `rebuild` branch with fresh history.
+- [x] Orphan `main` branch with fresh history.
 - [x] `AGENTS.md`, `ROADMAP.md`, `README.md` (plus a local, untracked
       `PLAN.md`).
 - [x] `pyproject.toml`, `flake.nix`, `.envrc`, `.gitignore`.
@@ -194,7 +194,7 @@ flags recorded.
 
 | Decision | Choice |
 |---|---|
-| Branch | Orphan `rebuild`, fresh history |
+| Branch | Orphan `main`, fresh history; `archive` holds the previous attempt |
 | Environment | Nix flake + direnv; uv for Python dependencies |
 | Data layout | `data/raw` read-only, `data/derived`, `artifacts/runs` |
 | Track A universe | Human Swiss-Prot 2026_04, taxid 9606 |
