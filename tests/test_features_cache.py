@@ -55,11 +55,8 @@ def test_clean_resume_and_assembly(tmp_path):
     directory = run(tmp_path, fake)
     assert fake.calls == [["AA", "AAA"], ["A"]]
     np.testing.assert_array_equal(np.load(directory / "embeddings.npy")[:, 0], [2, 3, 1])
-    assert json.loads((directory / "accessions.json").read_text())["accessions"] == [
-        "P1",
-        "P2",
-        "P3",
-    ]
+    ids = json.loads((directory / "accessions.json").read_text())["accessions"]
+    assert ids == ["P1", "P2", "P3"]
     assert json.loads((directory / "manifest.json").read_text())["complete"] is True
     fake.calls.clear()
     assert run(tmp_path, fake) == directory
@@ -75,6 +72,34 @@ def test_interrupt_resume(tmp_path):
     fake.calls.clear()
     run(tmp_path, fake)
     assert fake.calls == [["A"]]
+
+
+def test_changed_fasta_does_not_poison_resumed_shards(tmp_path, monkeypatch):
+    from pfpred.features import cache
+
+    fasta = tmp_path / "input.fasta"
+    original = ">P1\nAA\n>P2\nAAA\n>P3\nA\n"
+    fasta.write_text(original, encoding="utf8")
+    real_hash = cache.sha256_file
+    changed = False
+
+    def change_after_initial_hash(path):
+        nonlocal changed
+        digest = real_hash(path)
+        if path == fasta.resolve() and not changed:
+            changed = True
+            fasta.write_text(">P1\nAAAAA\n>P2\nAAA\n>P3\nA\n", encoding="utf8")
+        return digest
+
+    monkeypatch.setattr(cache, "sha256_file", change_after_initial_hash)
+    fake = Fake()
+    with pytest.raises(CacheError, match="changed FASTA"):
+        run(tmp_path, fake)
+    fasta.write_text(original, encoding="utf8")
+    fake.calls.clear()
+    directory = run(tmp_path, fake)
+    assert fake.calls == [["AA", "AAA"]]
+    np.testing.assert_array_equal(np.load(directory / "embeddings.npy")[:, 0], [2, 3, 1])
 
 
 @pytest.mark.parametrize("damage", ["checksum", "dtype", "shape", "alignment"])

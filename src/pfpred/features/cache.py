@@ -19,7 +19,7 @@ from pfpred.io import write_json_atomic
 from pfpred.paths import Layout, ensure_not_raw, sha256_file
 from pfpred.uniprot import read_fasta
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class CacheError(ValueError):
@@ -113,6 +113,9 @@ def validate_cache(directory: Path) -> dict[str, object]:
                 or entry["start"] != start
                 or entry["end"] != end
                 or entry["accessions_sha256"] != _digest(accessions[start:end])
+                or not isinstance(entry["sequences_sha256"], str)
+                or len(entry["sequences_sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in entry["sequences_sha256"])
                 or not _valid(artifact(name), entry["sha256"], end - start, dim)
             ):
                 raise CacheError("invalid shard or accession alignment")
@@ -142,9 +145,8 @@ def build_cache(
     """
     if shard_size < 1 or embedder.dim < 1:
         raise CacheError("shard_size and dimension must be positive")
-    if any(
-        not execution.get(k) for k in ("device", "precision", "python", "torch", "transformers")
-    ):
+    required = ("device", "precision", "python", "torch", "transformers")
+    if any(not execution.get(k) for k in required):
         raise CacheError("execution provenance requires device, precision and runtime versions")
     if execution["precision"] not in ("cpu-fp32", "cuda-fp16"):
         raise CacheError("unknown execution precision")
@@ -198,6 +200,7 @@ def build_cache(
         name = f"shard-{start:08d}-{end:08d}.npy"
         path = directory / name
         accession_hash = _digest(accessions[start:end])
+        sequence_hash = _digest([p.sequence for p in batch])
         entry = manifest["shards"].get(key)
         if not (
             isinstance(entry, dict)
@@ -205,6 +208,7 @@ def build_cache(
             and entry.get("end") == end
             and entry.get("file") == name
             and entry.get("accessions_sha256") == accession_hash
+            and entry.get("sequences_sha256") == sequence_hash
             and isinstance(entry.get("sha256"), str)
             and _valid(path, entry["sha256"], end - start, embedder.dim)
         ):
@@ -228,6 +232,7 @@ def build_cache(
                 "end": end,
                 "file": name,
                 "accessions_sha256": accession_hash,
+                "sequences_sha256": sequence_hash,
                 "sha256": checksum,
             }
             write_json_atomic(manifest_path, manifest)
