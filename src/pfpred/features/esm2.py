@@ -54,9 +54,14 @@ class ESM2Embedder:
         except ImportError as exc:
             raise ImportError("ESM-2 requires the optional embed dependencies") from exc
         tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
-        u = tokenizer("U", add_special_tokens=False)["input_ids"]
-        if len(u) != 1 or u[0] == tokenizer.unk_token_id or u[0] in tokenizer.all_special_ids:
-            raise ValueError("tokenizer cannot represent U as a residue")
+        for residue in ("U", *sorted(ALPHABET - {"U"})):
+            ids = tokenizer(residue, add_special_tokens=False)["input_ids"]
+            if (
+                len(ids) != 1
+                or ids[0] == tokenizer.unk_token_id
+                or ids[0] in tokenizer.all_special_ids
+            ):
+                raise ValueError(f"tokenizer cannot represent {residue} as a residue")
         model = AutoModel.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
         if model.config.hidden_size != self.dim:
             raise ValueError("unexpected ESM-2 hidden size")

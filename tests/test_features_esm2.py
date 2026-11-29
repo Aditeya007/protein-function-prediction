@@ -17,7 +17,7 @@ class FakeTokenizer:
 
     def __call__(self, inputs, **kwargs):
         if isinstance(inputs, str):
-            return {"input_ids": [5] if inputs == "U" else [99]}
+            return {"input_ids": [5] if inputs in esm2.ALPHABET else [99]}
         import torch
 
         rows = [[0] + [5 if c == "U" else 3 if c == "A" else 4 for c in s] + [2] for s in inputs]
@@ -174,6 +174,21 @@ def test_tokenizer_rejects_unsupported_u(monkeypatch, ids) -> None:
 
     calls = install_fakes(monkeypatch, BadTokenizer(), LoadModel())
     with pytest.raises(ValueError, match="represent U"):
+        ESM2Embedder(device="cpu")._load()
+    assert [call[0] for call in calls] == ["tokenizer"]
+
+
+def test_tokenizer_rejects_unsupported_ambiguous_residue(monkeypatch) -> None:
+    pytest.importorskip("torch")
+
+    class BadTokenizer(FakeTokenizer):
+        def __call__(self, inputs, **kwargs):
+            if inputs == "X":
+                return {"input_ids": [self.unk_token_id]}
+            return super().__call__(inputs, **kwargs)
+
+    calls = install_fakes(monkeypatch, BadTokenizer(), LoadModel())
+    with pytest.raises(ValueError, match="represent X"):
         ESM2Embedder(device="cpu")._load()
     assert [call[0] for call in calls] == ["tokenizer"]
 
