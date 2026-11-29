@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -100,3 +101,77 @@ def test_embed_cuda_errors(tmp_path, monkeypatch, capsys, available, device, err
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace())
     assert main(["embed", "--root", str(tmp_path), "--fasta", str(fasta), "--device", device]) == 1
     assert error in capsys.readouterr().err
+
+
+def test_preflight_reports_all_unsupported_accessions_read_only(tmp_path, capsys):
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">P1\nAX*\n>P2\nBUZO?\n>P3\nACD\n", encoding="utf8")
+    before = fasta.read_bytes()
+    assert main(["preflight", "--fasta", str(fasta)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report == {"proteins": 3, "unsupported": {"P1": ["*"], "P2": ["?"]}}
+    assert fasta.read_bytes() == before
+
+
+def test_cli_cache_interruption_resume_reuse_and_repair(tmp_path, monkeypatch, capsys):
+    import numpy as np
+
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">P1\nAA\n>P2\nAAA\n>P3\nA\n", encoding="utf8")
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(__version__="fake"))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(__version__="fake"))
+
+    class FakeEmbedder:
+        name = "fake"
+        dim = 2
+        calls = []
+        fail = True
+
+        def __init__(self, device, batch_size):
+            self.device = device
+
+        def cache_key(self):
+            return "fake-v1"
+
+        def transform(self, sequences):
+            self.calls.append(list(sequences))
+            if self.fail and len(self.calls) == 2:
+                raise RuntimeError("interrupted")
+            return np.array([[len(s)] * 2 for s in sequences], dtype=np.float16)
+
+    monkeypatch.setattr(esm2, "ESM2Embedder", FakeEmbedder)
+    args = [
+        "embed",
+        "--root",
+        str(tmp_path),
+        "--fasta",
+        str(fasta),
+        "--device",
+        "cpu",
+        "--shard-size",
+        "2",
+    ]
+    assert main(args) == 1
+    assert "interrupted" in capsys.readouterr().err
+    FakeEmbedder.fail = False
+    FakeEmbedder.calls.clear()
+    assert main(args) == 0
+    directory = tmp_path / "data" / "derived" / "embeddings"
+    result = json.loads(capsys.readouterr().out)
+    directory = directory / Path(result["directory"]).name
+    assert FakeEmbedder.calls == [["A"]]
+    assert json.loads((directory / "accessions.json").read_text())["accessions"] == [
+        "P1",
+        "P2",
+        "P3",
+    ]
+    np.testing.assert_array_equal(np.load(directory / "embeddings.npy")[:, 0], [2, 3, 1])
+    FakeEmbedder.calls.clear()
+    assert main(args) == 0
+    capsys.readouterr()
+    assert not FakeEmbedder.calls
+    (directory / "shard-00000000-00000002.npy").write_bytes(b"broken")
+    assert main(args) == 0
+    capsys.readouterr()
+    assert FakeEmbedder.calls == [["AA", "AAA"]]
+    cache.validate_cache(directory)

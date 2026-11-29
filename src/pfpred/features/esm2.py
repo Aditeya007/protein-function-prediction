@@ -13,7 +13,7 @@ from pfpred.features.base import EmbedderRegistry
 MODEL_ID = "facebook/esm2_t33_650M_UR50D"
 MODEL_REVISION = "08e4846e537177426273712802403f7ba8261b6c"
 MAX_RESIDUES = 1024
-ALPHABET = frozenset("ACDEFGHIKLMNPQRSTVWYU")
+ALPHABET = frozenset("ACDEFGHIKLMNPQRSTVWYUBZOX")
 
 
 class ESM2Embedder:

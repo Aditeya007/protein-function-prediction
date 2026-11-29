@@ -185,6 +185,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="explicitly skip verifying the split artifact against its source FASTA",
     )
 
+    preflight = subparsers.add_parser("preflight", help="validate FASTA residues for ESM-2")
+    preflight.add_argument("--root", type=Path, default=None)
+    preflight.add_argument("--fasta", type=Path, default=None)
+
     embed = subparsers.add_parser("embed", help="create resumable ESM-2 embeddings")
     embed.add_argument("--root", type=Path, default=None)
     embed.add_argument("--fasta", type=Path, default=None)
@@ -196,6 +200,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     layout = Layout(args.root.expanduser().resolve()) if args.root else Layout.from_env()
+
+    if args.command == "preflight":
+        from pfpred.features.esm2 import ALPHABET
+
+        try:
+            problems = {}
+            seen = set()
+            count = 0
+            for protein in read_fasta(args.fasta or layout.human_fasta):
+                count += 1
+                if protein.accession in seen or not protein.sequence:
+                    raise ValueError(f"duplicate accession or empty sequence: {protein.accession}")
+                seen.add(protein.accession)
+                unsupported = sorted(set(protein.sequence) - ALPHABET)
+                if unsupported:
+                    problems[protein.accession] = unsupported
+            if not count:
+                raise ValueError("empty FASTA")
+            print(json.dumps({"proteins": count, "unsupported": problems}, indent=2))
+            return 1 if problems else 0
+        except (OSError, ValueError, DataFormatError) as exc:
+            print(f"error: preflight failed: {exc}", file=sys.stderr)
+            return 1
 
     if args.command == "embed":
         from pfpred.features.cache import CacheError, build_cache, validate_cache
