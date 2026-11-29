@@ -35,3 +35,75 @@ Cache identity binds the FASTA digest, model configuration and revision,
 execution versions and precision, batch size, and shard size. Corrupt shards are
 recomputed; corrupt final files are reassembled from valid shards. A malformed
 manifest is rejected and requires manual investigation.
+
+## Track B CAFA6 extraction and storage plan
+
+This is a plan, not an extraction already performed. Use the CAFA6 bundle,
+not the human UniProt FASTA or its Track A cache:
+
+1. Embed the training proteins represented in `train/train_terms.tsv`, using
+   `train/train_sequences.fasta`. Verify that every required training accession
+   has exactly one nonempty sequence and record any extra or missing entries
+   before extraction. The documented training universe is 82,404 proteins.
+2. Form the union of accession IDs from `eval/May2026_groundtruth_NK.tsv`,
+   `LK.tsv`, and `PK.tsv`; select their sequences from
+   `eval/test_sequences.fasta`. The documented union is 8,023 proteins. Use
+   ground-truth files only to select evaluation IDs, not to train or select
+   features. Verify that every ID resolves exactly once before extraction.
+   Write the selected FASTA under derived storage, with deterministic ordering,
+   and record the source files, their SHA-256 digests, selection rule, count,
+   and resulting FASTA digest. Do not modify the raw bundle.
+3. Reject duplicate normalized accessions within each source or selected FASTA,
+   even if their sequences match; investigate conflicts rather than silently
+   choosing a record. Keep separate train and GT FASTAs and caches. The
+   documented accession overlap is 7,219; this does not establish sequence
+   equality. Compare full normalized sequences for overlapping IDs and record
+   matches and differences. Use each dataset's own sequence if they differ.
+   Identical sequences under different IDs remain separate rows. Do not deduplicate
+   across the two caches or assume that matching prefixes imply matching sequences.
+
+For the current local bundle, a read-only accession check found all 82,404
+training IDs and all 8,023 GT IDs exactly once in their respective sequence
+files, with 7,219 IDs shared. The evaluation FASTA contains 224,121 records;
+only the GT union is needed for this plan. Full sequence equality for the
+shared IDs has not been established by that check and must be measured.
+
+Store the train and GT caches in distinct Track B directories under derived
+storage, or corresponding separate Drive directories, distinct from Track A.
+Keep each input outside its cache root. The manifest's FASTA digest, model and
+execution identity, per-shard sequence and accession digests, ordered
+`accessions.json`, and checksummed artifacts bind rows to their source. Record
+the repository commit, source bundle hashes, selection provenance, cache
+directories and manifest identities for the run. Validate each cache and join
+by accession and dataset, never by presumed row order across files. Compare
+cache FASTA hashes with the recorded inputs before downstream use.
+
+The existing `pfpred preflight --fasta ...` and `pfpred embed --fasta ...
+--cache-root ... --device cuda --batch-size 1 --shard-size 512` commands can
+process each prepared FASTA with the same pinned frozen ESM-2, 1024-residue
+prefix and residue mean pooling. The current notebook is Track A-specific: its
+human checksum and count gates must not be bypassed and treated as Track B
+validation. Establish equivalent Track B input and smoke validation separately
+before full extraction. Resume each cache with identical settings; use one writer
+per cache and validate after Drive transfers or restarts.
+
+Each FP16 vector has 1,280 values, or 2,560 bytes. Assuming exactly the
+documented counts, train vectors occupy 210,954,240 bytes (201.18 MiB) and GT
+vectors 20,538,880 bytes (19.59 MiB), totaling 231,493,120 bytes (220.77 MiB)
+for one copy. Current caches retain both shards and final matrices: approximately
+441.54 MiB combined, excluding NumPy headers, manifests, input FASTAs, model
+weights, filesystem overhead and headroom. Initial assembly temporarily holds
+shards plus a final-sized temporary matrix; rebuilding an existing final matrix
+can additionally retain the old final until replacement. Allow at least another
+201.18 MiB for a train rebuild (or 19.59 MiB for a GT rebuild), plus a 512-row
+temporary shard of about 1.25 MiB and overhead. Provision additional Drive space
+for model files, smoke attempts and interrupted temporary files.
+
+For Phase 5, train labels and vocabulary come only from CAFA6
+`train/train_terms.tsv` at t0, with per-aspect protein sets and raw annotations.
+Use the GT sequence cache for predictions, retaining the NK/LK/PK membership
+and known-at-t0 information for the official evaluation; overlap with t0 train
+is part of the temporal benchmark, not permission to train on GT labels. Apply
+the frozen CAFA6 graph and IA only at evaluation with the documented `cafaeval`
+protocol, including `-known` for PK. Do not use GT labels to fit, select
+hyperparameters or thresholds, and do not reuse Track A vocabularies or labels.
