@@ -191,6 +191,15 @@ def test_preflight_checks_entire_sequence_and_clean_input(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["unsupported"] == {}
 
 
+def test_embed_limits_large_residue_error_and_points_to_full_report(tmp_path, capsys):
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text("".join(f">P{i}\nA*\n" for i in range(100)))
+    assert main(["embed", "--fasta", str(fasta), "--device", "cpu"]) == 1
+    message = capsys.readouterr().err
+    assert "100 proteins" in message and "run preflight" in message
+    assert "P0" in message and "P99" not in message and len(message) < 500
+
+
 def test_validate_embeddings_is_read_only(tmp_path, capsys):
     from pfpred.cli import main
     from pfpred.features.cache import build_cache

@@ -272,7 +272,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise FileNotFoundError(f"FASTA not found: {fasta}")
             _, problems = _preflight_fasta(fasta)
             if problems:
-                raise ValueError(f"unsupported residues by accession: {problems}")
+                sample = dict(list(problems.items())[:5])
+                raise ValueError(
+                    f"unsupported residues in {len(problems)} proteins; "
+                    f"first {len(sample)} accessions: {sample}; run preflight for the full report"
+                )
             import torch
             import transformers
 
