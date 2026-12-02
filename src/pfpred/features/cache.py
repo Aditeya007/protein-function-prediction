@@ -219,17 +219,29 @@ def build_cache(
                 "dimension": embedder.dim, "dtype": "float16", "execution": execution,
                 "model": model, "shard_size": shard_size}
     _validate_identity(identity)
-    directory = root / _digest(identity)
-    # Schema 2 used either file-byte or content hashes. Exact legacy identities
-    # are reused in place, including incomplete caches, without changing them.
-    if not directory.exists():
-        for legacy_hash in dict.fromkeys((source_hash, source_file_hash)):
-            legacy = {**identity, "schema_version": 2, "fasta_sha256": legacy_hash}
-            legacy_dir = root / _digest(legacy)
-            if legacy_dir.is_dir():
-                directory, identity = legacy_dir, legacy
-                break
-    if not directory.exists() and root.exists() and reuse_compatible:
+    exact = [(root / _digest(identity), identity)]
+    for legacy_hash in dict.fromkeys((source_hash, source_file_hash)):
+        legacy = {**identity, "schema_version": 2, "fasta_sha256": legacy_hash}
+        exact.append((root / _digest(legacy), legacy))
+    resumable = None
+    for exact_dir, exact_identity in exact:
+        if not exact_dir.exists():
+            continue
+        try:
+            exact_manifest = json.loads((exact_dir / "manifest.json").read_text(encoding="utf8"))
+            if exact_manifest.get("identity") != exact_identity:
+                raise CacheError(f"incompatible cache manifest: {exact_dir}")
+            if exact_manifest.get("complete") is True:
+                validate_cache(exact_dir)
+                return exact_dir
+        except CacheError:
+            # A damaged exact cache may be repaired if no completed cache is usable.
+            pass
+        except (OSError, ValueError, TypeError) as exc:
+            raise CacheError(f"invalid cache manifest: {exact_dir}") from exc
+        if resumable is None:
+            resumable = (exact_dir, exact_identity)
+    if root.exists() and reuse_compatible:
         candidates = []
         for candidate in root.iterdir():
             manifest_file = candidate / "manifest.json"
@@ -241,10 +253,14 @@ def build_cache(
                 _validate_identity(old_identity)
                 legacy_hashes = (source_hash, source_file_hash) if old_identity.get(
                     "schema_version") == 2 else (source_hash,)
-                if (old.get("complete") is True
+                if (old.get("complete") is True and old_identity.get("execution") != execution
                         and old_identity.get("fasta_sha256") in legacy_hashes
                         and all(old_identity.get(k) == v for k, v in identity.items()
                                 if k not in ("execution", "schema_version", "fasta_sha256"))):
+                    try:
+                        validate_cache(candidate)
+                    except CacheError:
+                        continue
                     candidates.append((candidate, old))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -253,7 +269,6 @@ def build_cache(
             raise CacheError(f"multiple compatible caches: {paths}; use a separate cache root")
         if candidates:
             directory, old = candidates[0]
-            validate_cache(directory)
             warnings.warn(
                 f"reusing compatible cache {directory}; cached execution: "
                 f"{json.dumps(old['identity']['execution'], sort_keys=True)}; "
@@ -261,6 +276,7 @@ def build_cache(
                 UserWarning, stacklevel=2,
             )
             return directory
+    directory, identity = resumable if resumable else exact[0]
     directory.mkdir(parents=True, exist_ok=True)
     manifest_path = directory / "manifest.json"
     if manifest_path.exists():

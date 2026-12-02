@@ -319,6 +319,57 @@ def test_cross_execution_reuse_requires_opt_in_and_warns(tmp_path):
     assert fake.calls
 
 
+def test_completed_exact_cache_wins_over_compatible_cache(tmp_path):
+    import warnings
+
+    exact = run(tmp_path, Fake())
+    run(tmp_path, Fake(), execution={**EXECUTION, "torch": "other"})
+    fake = Fake()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert run(tmp_path, fake, reuse_compatible=True) == exact
+    assert not fake.calls and not caught
+
+
+def test_completed_compatible_cache_wins_over_partial_exact(tmp_path):
+    interrupted = Fake()
+    interrupted.fail = True
+    with pytest.raises(RuntimeError):
+        run(tmp_path, interrupted)
+    exact = next((tmp_path / "cache").iterdir())
+    before = {p.name: p.read_bytes() for p in exact.iterdir()}
+    compatible = run(tmp_path, Fake(), execution={**EXECUTION, "torch": "other"})
+    fake = Fake()
+    with pytest.warns(UserWarning, match="reusing compatible"):
+        assert run(tmp_path, fake, reuse_compatible=True) == compatible
+    assert not fake.calls
+    assert before == {p.name: p.read_bytes() for p in exact.iterdir()}
+
+
+def test_partial_exact_resumes_without_compatible_opt_in(tmp_path):
+    interrupted = Fake()
+    interrupted.fail = True
+    with pytest.raises(RuntimeError):
+        run(tmp_path, interrupted)
+    exact = next((tmp_path / "cache").iterdir())
+    run(tmp_path, Fake(), execution={**EXECUTION, "torch": "other"})
+    fake = Fake()
+    assert run(tmp_path, fake) == exact
+    assert fake.calls == [["A"]]
+
+
+def test_corrupted_exact_cache_does_not_hide_valid_compatible_cache(tmp_path):
+    exact = run(tmp_path, Fake())
+    compatible = run(tmp_path, Fake(), execution={**EXECUTION, "torch": "other"})
+    (exact / "embeddings.npy").write_bytes(b"broken")
+    before = {p.name: p.read_bytes() for p in exact.iterdir()}
+    fake = Fake()
+    with pytest.warns(UserWarning, match="reusing compatible"):
+        assert run(tmp_path, fake, reuse_compatible=True) == compatible
+    assert not fake.calls
+    assert before == {p.name: p.read_bytes() for p in exact.iterdir()}
+
+
 def test_compatible_lookup_skips_incomplete_and_lists_ambiguous_paths(tmp_path):
     first = run(tmp_path, Fake())
     interrupted = Fake()
