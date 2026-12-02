@@ -99,7 +99,8 @@ is never a Track A holdout result.
   `fit(sequences)`, `transform(sequences) -> ndarray`, `cache_key()`.
 - The cache key includes model id, revision, FASTA SHA-256, pooling, and max
   length. Never reuse a cache with a different key.
-- Store pooled vectors only (~105 MB Track A, ~420 MB Track B). Per-residue
+- Store pooled vectors only (Track A FP16 matrix ~52 MB; Track B size depends on
+  selected input). Per-residue
   storage is out of scope.
 - No fine-tuning in v1.
 

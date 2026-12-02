@@ -30,12 +30,20 @@ one writer may use a cache at a time; no locking or concurrent-writer detection
 is implemented. Mounted Drive does not guarantee local
 filesystem durability; validate checksums after restart or transfer.
 
-Schema 2 hashes UTF-8 FASTA content after decompression, preserving line endings.
-New manifests record the source filename, size and file-byte SHA-256 separately;
-legacy manifests lack these fields. Schema 2 retains execution settings in its
-identity to preserve existing paths. A unique matching complete cache is reused
-when settings change; an incomplete cache with different settings is rejected
-to avoid mixing provenance. Multiple matches require a separate cache root.
+Schema 3 hashes UTF-8 FASTA content after decompression, preserving line endings,
+and retains execution settings in the identity. It records the original source
+filename, byte size and file-byte SHA-256 separately; these are provenance for
+the first input, not updated on reuse. Validation checks their format, not the
+availability or contents of the original file. Legacy schema 2 can contain a
+file-byte digest or content digest; exact legacy identities are reused in place.
+For a schema 2 cache created from gzip file bytes, supply the original gzip to
+locate it; the digest alone cannot identify an uncompressed equivalent.
+
+Different execution settings normally create a different cache. `embed
+--reuse-compatible` opts into reuse of a unique completed compatible cache and
+warns with both cached and requested execution provenance; it never changes the
+reused manifest. Incomplete candidates are skipped. Multiple completed matches
+are listed as an error; use a separate root or request an exact execution identity.
 Hardware and runtime changes can affect floating-point results. Corrupt shards are
 recomputed; corrupt final files are reassembled from valid shards. A malformed
 manifest is rejected and requires manual investigation.
@@ -51,6 +59,10 @@ with SHA-256 `0322420ad27dc7622efc69de7636af77f5a0a801e163966c2b0bb32d32b649ce`.
 The logical FASTA digest is `5374eb7b23173800a218b9459d6b7ccf23d4a61fa8076d4b8fbcbda3ea427e91`;
 the compressed source digest is in `docs/data_sources.md`. Including shards,
 the cache occupies approximately 102 MiB. Verify without writing:
+
+The manifest records CUDA and software versions but does not record a GPU model
+or driver. The T4 extraction is based on the reported workflow, not independently
+established by the cache manifest.
 
 ```bash
 uv run pfpred validate-embeddings data/derived/track_a/esm2/488ba343753ef122f8f3018107343b4f7a3268d02341c6e80f3a61cd99cdc443 --fasta data/raw/uniprot/human_proteins_2026_04.fasta.gz

@@ -144,7 +144,8 @@ the five-training-protein threshold. Phase 2 is complete.
       checksums, accession order, interruption, resume, reuse and shard repair.
 - [x] Read-only residue preflight and notebook FASTA checksum gate; human input
       preflight: 20,429 records, no unsupported residues.
-- [x] Complete human cache delivered from Colab T4 and validated read-only:
+- [x] Complete human cache reported from Colab T4 and validated read-only
+      (the manifest does not record GPU model or driver):
       20,429 × 1,280 FP16; matrix 52,298,368 bytes; SHA-256
       `0322420ad27dc7622efc69de7636af77f5a0a801e163966c2b0bb32d32b649ce`.
 - [ ] Independently verify deterministic fresh inference on Colab T4; reuse and
