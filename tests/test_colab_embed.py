@@ -20,6 +20,7 @@ def test_notebook_json_and_full_cache_assertions():
     validation = source(9)
     assert "5374eb7b23173800a218b9459d6b7ccf23d4a61fa8076d4b8fbcbda3ea427e91" in validation
     assert "0322420ad27dc7622efc69de7636af77f5a0a801e163966c2b0bb32d32b649ce" in validation
+    assert "internally valid but differs bitwise" in validation
     assert 'os.path.ismount("/content/drive")' in source(2)
 
 
