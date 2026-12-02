@@ -17,9 +17,11 @@ class FakeTokenizer:
 
     def __call__(self, inputs, **kwargs):
         if isinstance(inputs, str):
-            return {"input_ids": [5] if inputs in esm2.ALPHABET else [99]}
+            token = 10 + sorted(esm2.ALPHABET).index(inputs) if inputs in esm2.ALPHABET else 99
+            return {"input_ids": [token]}
         import torch
 
+        assert kwargs.get("return_special_tokens_mask") is True
         rows = [[0] + [5 if c == "U" else 3 if c == "A" else 4 for c in s] + [2]
                 for s in inputs]
         width = max(map(len, rows))
@@ -225,3 +227,17 @@ def test_rejects_nonfinite_embeddings(value, message) -> None:
     embedder._tokenizer = FakeTokenizer()
     with pytest.raises(ValueError, match=message):
         embedder.transform(["A"])
+
+
+def test_pinned_key_and_tokenizer_alias_rejected(monkeypatch):
+    assert ESM2Embedder().cache_key() == (
+        "35d295c19a7d88f8353866ffdc4eb169b6b78b819edd99cc2b94c53bddc4da5a"
+    )
+
+    class AliasingTokenizer(FakeTokenizer):
+        def __call__(self, inputs, **kwargs):
+            return super().__call__("X" if inputs == "U" else inputs, **kwargs)
+
+    install_fakes(monkeypatch, AliasingTokenizer(), LoadModel())
+    with pytest.raises(ValueError, match="represent X"):
+        ESM2Embedder(device="cpu")._load()
