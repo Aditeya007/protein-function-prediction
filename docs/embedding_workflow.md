@@ -5,7 +5,7 @@ separately from the manually transferred `data/raw/uniprot` FASTA on Drive.
 Set the repository, FASTA and cache paths in the notebook. The repository
 requires Python 3.12 or newer and the locked `embed` extra. The delivered cache
 records a Colab T4 extraction; verify the runtime before further extraction.
-The notebook and CI pin uv 0.13.7, verified locally on Windows; the roadmap's
+The notebook pins uv 0.13.7, verified locally on Windows; the roadmap's
 uv 0.11.21 is the historical Phase 0 environment, not a claim about this pin.
 
 The notebook checks the FASTA against the SHA-256 in `docs/data_sources.md`
@@ -44,7 +44,10 @@ locate it; the digest alone cannot identify an uncompressed equivalent.
 Different execution settings normally create a different cache. The
 `embed --reuse-compatible` option opts into reuse of a unique completed cache and
 warns with both cached and requested execution provenance; it never changes the
-reused manifest. Incomplete candidates are skipped. Multiple completed matches
+reused manifest. A validated completed compatible cache takes precedence over
+an incomplete or damaged exact cache. Incomplete candidates with different
+execution settings are skipped; otherwise an exact partial cache is resumed.
+Multiple completed matches
 are listed as an error; use a separate root or request an exact execution identity.
 Hardware and runtime changes can affect floating-point results. Corrupt shards are
 recomputed; corrupt final files are reassembled from valid shards. A malformed
@@ -62,7 +65,8 @@ inspect the warning and cached provenance before relying on them. It skips
 incomplete caches from other executions. If no compatible completed cache is
 found, the command can create a new cache and start fresh inference. Without the
 option, runtime drift can also cause fresh inference. The notebook defaults
-`REUSE_COMPATIBLE` to `False`; opt in explicitly after reviewing this tradeoff.
+`REUSE_COMPATIBLE` to `True`, allowing cross-execution reuse with a warning;
+set it to `False` to require matching execution settings.
 
 Interrupted writes can leave `.tmp` files. They are not automatically deleted:
 legacy temporary names cannot be distinguished reliably from user data. Inspect

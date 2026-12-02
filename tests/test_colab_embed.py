@@ -4,6 +4,8 @@ import ast
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -92,18 +94,35 @@ def test_notebook_reuse_option_is_explicit(tmp_path):
 
     def run(command, **kwargs):
         calls.append(command)
-        return SimpleNamespace(check_returncode=lambda: None, stdout='{"directory": "cache"}')
+        return SimpleNamespace(check_returncode=lambda: None, stdout='{"directory": "cache"}',
+                               stderr="")
 
     namespace = {"verify_checkout": lambda: None, "REPO": tmp_path,
                  "EMBED_OPTIONS": ("--device", "cpu"), "REUSE_COMPATIBLE": False,
-                 "subprocess": SimpleNamespace(run=run, PIPE=-1), "json": json}
+                 "subprocess": SimpleNamespace(run=run, PIPE=-1), "json": json, "sys": sys}
     invoke = function(8, "run_embed", namespace)
     invoke(tmp_path / "input", tmp_path / "cache")
     assert "--reuse-compatible" not in calls[-1]
     namespace["REUSE_COMPATIBLE"] = True
     invoke(tmp_path / "input", tmp_path / "cache")
     assert "--reuse-compatible" in calls[-1]
-    assert "REUSE_COMPATIBLE = False" in source(8)
+    assert "REUSE_COMPATIBLE = True" in source(8)
+
+
+def test_notebook_embed_displays_warnings_and_failure_details(tmp_path, capsys):
+    def failed():
+        raise subprocess.CalledProcessError(7, ["pfpred", "embed"])
+
+    result = SimpleNamespace(check_returncode=failed, stdout="",
+                             stderr="cache warning\nerror detail\n")
+    namespace = {"verify_checkout": lambda: None, "REPO": tmp_path, "sys": sys,
+                 "EMBED_OPTIONS": (), "REUSE_COMPATIBLE": True, "json": json,
+                 "subprocess": SimpleNamespace(run=lambda *a, **k: result, PIPE=-1,
+                                               CalledProcessError=subprocess.CalledProcessError)}
+    invoke = function(8, "run_embed", namespace)
+    with pytest.raises(RuntimeError, match="exit code 7"):
+        invoke(tmp_path / "input", tmp_path / "cache")
+    assert "cache warning\nerror detail" in capsys.readouterr().err
 
 
 def test_full_run_requires_current_successful_smoke(tmp_path):
@@ -202,10 +221,10 @@ def test_each_smoke_attempt_uses_fresh_cache_before_reuse(tmp_path):
         result.mkdir(exist_ok=True)
         if fresh:
             (result / "manifest.json").write_text("generated")
-        return SimpleNamespace(check_returncode=lambda: None,
+        return SimpleNamespace(check_returncode=lambda: None, stderr="",
                                stdout=json.dumps({"directory": str(result)}))
 
-    namespace = {"hashlib": hashlib, "json": json, "os": os, "Path": Path,
+    namespace = {"hashlib": hashlib, "json": json, "os": os, "Path": Path, "sys": sys,
                  "verify_checkout": lambda: "a" * 40, "REPO": tmp_path,
                  "FASTA": fasta, "SMOKE_FASTA": smoke, "SMOKE_CACHE_ROOT": root,
                  "FULL_CACHE": tmp_path / "full", "subprocess": SimpleNamespace(
