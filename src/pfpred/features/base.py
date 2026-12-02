@@ -25,7 +25,7 @@ class Embedder(Protocol):
         ...
 
     def transform(self, sequences: Sequence[str]) -> np.ndarray:
-        """Return an array of shape ``(len(sequences), dim)`` in input order."""
+        """Return finite float16 vectors of shape ``(len(sequences), dim)`` in input order."""
         ...
 
     def cache_key(self) -> str:

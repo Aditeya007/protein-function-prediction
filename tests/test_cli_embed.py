@@ -175,3 +175,31 @@ def test_cli_cache_interruption_resume_reuse_and_repair(tmp_path, monkeypatch, c
     capsys.readouterr()
     assert FakeEmbedder.calls == [["AA", "AAA"]]
     cache.validate_cache(directory)
+
+
+def test_preflight_checks_entire_sequence_and_clean_input(tmp_path, capsys):
+    from pfpred.cli import main
+
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">P1\n" + "A" * 1024 + "*\n")
+    assert main(["preflight", "--fasta", str(fasta)]) == 1
+    assert "P1" in capsys.readouterr().out
+    fasta.write_text(">P1\nACU\n")
+    assert main(["preflight", "--fasta", str(fasta)]) == 0
+    assert json.loads(capsys.readouterr().out)["unsupported"] == {}
+
+
+def test_validate_embeddings_is_read_only(tmp_path, capsys):
+    from pfpred.cli import main
+    from pfpred.features.cache import build_cache
+    from test_features_cache import EXECUTION, MODEL, Fake
+
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">P1\nAA\n")
+    directory = build_cache(fasta, tmp_path / "cache", Fake(), execution=EXECUTION, model=MODEL)
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    assert main(["validate-embeddings", str(directory), "--fasta", str(fasta)]) == 0
+    assert json.loads(capsys.readouterr().out)["final"]["rows"] == 1
+    assert before == {p.name: p.read_bytes() for p in directory.iterdir()}
+    fasta.write_text(">P1\nAAA\n")
+    assert main(["validate-embeddings", str(directory), "--fasta", str(fasta)]) == 1

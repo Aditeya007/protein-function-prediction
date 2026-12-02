@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from pfpred.features.base import Embedder
-from pfpred.io import write_json_atomic
+from pfpred.io import open_text, write_json_atomic
 from pfpred.paths import Layout, ensure_not_raw, sha256_file
 from pfpred.uniprot import read_fasta
 
@@ -61,6 +61,15 @@ def _validate_identity(identity: object) -> None:
             (precision == "cuda-fp16" and (device == "cuda" or
              (device.startswith("cuda:") and device[5:].isdigit())))):
         raise CacheError("device and precision do not agree")
+
+
+def fasta_content_sha256(path: Path) -> str:
+    """Hash decompressed UTF-8 FASTA content without normalizing line endings."""
+    digest = hashlib.sha256()
+    with open_text(path) as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), ""):
+            digest.update(chunk.encode("utf-8"))
+    return digest.hexdigest()
 
 
 def _valid(path: Path, checksum: str, rows: int, dim: int) -> bool:
@@ -187,13 +196,38 @@ def build_cache(
     fasta_path = fasta_path.resolve()
     if fasta_path.is_relative_to(root):
         raise CacheError("cache root must not contain the input FASTA")
-    source_hash = sha256_file(fasta_path)
+    source_file_hash = sha256_file(fasta_path)
+    source_hash = fasta_content_sha256(fasta_path)
     identity = {"schema_version": SCHEMA_VERSION, "fasta_sha256": source_hash,
                 "embedder_key": embedder.cache_key(), "name": embedder.name,
                 "dimension": embedder.dim, "dtype": "float16", "execution": execution,
                 "model": model, "shard_size": shard_size}
     _validate_identity(identity)
     directory = root / _digest(identity)
+    # Schema 2 includes execution settings. Find a unique compatible legacy cache
+    # so a runtime upgrade does not silently start a second full extraction.
+    if not directory.exists() and root.exists():
+        candidates = []
+        for candidate in root.iterdir():
+            manifest_file = candidate / "manifest.json"
+            if not candidate.is_dir() or not manifest_file.is_file():
+                continue
+            try:
+                old = json.loads(manifest_file.read_text(encoding="utf8"))
+                old_identity = old["identity"]
+                _validate_identity(old_identity)
+                if all(old_identity.get(k) == v for k, v in identity.items() if k != "execution"):
+                    candidates.append((candidate, old))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        if len(candidates) > 1:
+            raise CacheError("multiple compatible caches; select a cache root explicitly")
+        if candidates:
+            directory, old = candidates[0]
+            if old.get("complete") is not True:
+                raise CacheError("incomplete compatible cache has different execution provenance")
+            validate_cache(directory)
+            return directory
     directory.mkdir(parents=True, exist_ok=True)
     manifest_path = directory / "manifest.json"
     if manifest_path.exists():
@@ -204,7 +238,9 @@ def build_cache(
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
             raise CacheError("invalid cache manifest") from exc
     else:
-        manifest = {"identity": identity, "shards": {}, "complete": False}
+        manifest = {"identity": identity, "shards": {}, "complete": False,
+                    "source_file": {"name": fasta_path.name, "size": fasta_path.stat().st_size,
+                                    "sha256": source_file_hash}}
         write_json_atomic(manifest_path, manifest)
     accessions: list[str] = []
     seen: set[str] = set()
@@ -228,7 +264,12 @@ def build_cache(
             manifest["complete"] = False
             manifest["shards"].pop(key, None)
             write_json_atomic(manifest_path, manifest)
-            values = embedder.transform([p.sequence for p in batch])
+            try:
+                values = embedder.transform([p.sequence for p in batch])
+            except ValueError as exc:
+                raise CacheError(
+                    f"embedding failed for accessions {accessions[start:end]}: {exc}"
+                ) from exc
             if (not isinstance(values, np.ndarray) or values.dtype != np.float16
                     or values.shape != (end - start, embedder.dim)
                     or not np.isfinite(values).all()):
@@ -253,7 +294,7 @@ def build_cache(
             process()
     if batch:
         process()
-    if not accessions or sha256_file(fasta_path) != source_hash:
+    if not accessions or sha256_file(fasta_path) != source_file_hash:
         raise CacheError("empty or changed FASTA")
     expected = {str(i) for i in range(0, len(accessions), shard_size)}
     if set(manifest["shards"]) != expected:

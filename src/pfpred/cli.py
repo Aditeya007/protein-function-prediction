@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pfpred import cafa6
 from pfpred.labels import CURATED, filter_annotations, summarize
-from pfpred.paths import Layout, ReadOnlyOutputError, ensure_not_raw
+from pfpred.paths import DEFAULT_ROOT, Layout, ReadOnlyOutputError, ensure_not_raw
 from pfpred.records import DataFormatError
 from pfpred.splits import SplitError, run_clustering
 from pfpred.uniprot import read_annotations, read_fasta
@@ -182,6 +182,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     preflight.add_argument("--root", type=Path, default=None)
     preflight.add_argument("--fasta", type=Path, default=None)
 
+    validate_embeddings = subparsers.add_parser(
+        "validate-embeddings", help="verify a completed embedding cache without writing"
+    )
+    validate_embeddings.add_argument("directory", type=Path)
+    validate_embeddings.add_argument("--fasta", type=Path, default=None)
+
     embed = subparsers.add_parser("embed", help="create resumable ESM-2 embeddings")
     embed.add_argument("--root", type=Path, default=None)
     embed.add_argument("--fasta", type=Path, default=None)
@@ -192,7 +198,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     embed.add_argument("--shard-size", type=int, default=512)
 
     args = parser.parse_args(argv)
-    layout = Layout(args.root.expanduser().resolve()) if args.root else Layout.from_env()
+    root_arg = getattr(args, "root", None)
+    layout = Layout(root_arg.expanduser().resolve()) if root_arg else Layout.from_env()
+
+    if args.command == "validate-embeddings":
+        from pfpred.features.cache import CacheError, fasta_content_sha256, validate_cache
+
+        try:
+            manifest = validate_cache(args.directory)
+            if (args.fasta and fasta_content_sha256(args.fasta)
+                    != manifest["identity"]["fasta_sha256"]):
+                raise CacheError("FASTA content digest mismatch")
+        except (OSError, ValueError, CacheError) as exc:
+            print(f"error: embedding validation failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"directory": str(args.directory.resolve()),
+                          "identity": manifest["identity"], "final": manifest["final"]}, indent=2))
+        return 0
 
     if args.command == "preflight":
         from pfpred.features.esm2 import ALPHABET
@@ -219,7 +241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "embed":
         from pfpred.features.cache import CacheError, build_cache, validate_cache
-        from pfpred.features.esm2 import MODEL_ID, MODEL_REVISION, ESM2Embedder
+        from pfpred.features.esm2 import ALPHABET, MODEL_ID, MODEL_REVISION, ESM2Embedder
 
         fasta = args.fasta or layout.human_fasta
         root = args.cache_root or layout.derived / "embeddings"
@@ -231,10 +253,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             parser.error("device must be cpu, cuda, or cuda:<index>")
         try:
+            ensure_not_raw(root, raw_root=Layout(DEFAULT_ROOT).raw)
             ensure_not_raw(root, raw_root=layout.raw)
             ensure_not_raw(root, raw_root=raw)
             if not fasta.is_file():
                 raise FileNotFoundError(f"FASTA not found: {fasta}")
+            seen = set()
+            for protein in read_fasta(fasta):
+                if protein.accession in seen or not protein.sequence:
+                    raise ValueError(f"duplicate accession or empty sequence: {protein.accession}")
+                seen.add(protein.accession)
+                unsupported = sorted(set(protein.sequence) - ALPHABET)
+                if unsupported:
+                    raise ValueError(f"unsupported residues for {protein.accession}: {unsupported}")
+            if not seen:
+                raise ValueError("empty FASTA")
             import torch
             import transformers
 
@@ -257,6 +290,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 shard_size=args.shard_size, raw_root=raw,
             )
             manifest = validate_cache(directory)
+        except ReadOnlyOutputError as exc:
+            parser.error(str(exc))
         except (OSError, ValueError, RuntimeError, ImportError, CacheError) as exc:
             print(f"error: embedding failed: {exc}", file=sys.stderr)
             return 1

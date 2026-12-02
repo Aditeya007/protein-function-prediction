@@ -87,7 +87,7 @@ def test_changed_fasta_does_not_poison_resumed_shards(tmp_path, monkeypatch):
     fasta.write_text(original, encoding="utf8")
     fake.calls.clear()
     directory = run(tmp_path, fake)
-    assert fake.calls == [["AA", "AAA"]]
+    assert fake.calls == [["AA", "AAA"], ["A"]]
     np.testing.assert_array_equal(np.load(directory / "embeddings.npy")[:, 0], [2, 3, 1])
 
 
@@ -119,7 +119,7 @@ def test_identity_changes_and_duplicates_rejected(tmp_path):
     fake = Fake()
     first = run(tmp_path, fake)
     second = run(tmp_path, fake, execution={**EXECUTION, "torch": "other"})
-    assert first != second
+    assert first == second
     (tmp_path / "input.fasta").write_text(">P1\nA\n>P1\nA\n", encoding="utf8")
     with pytest.raises(CacheError, match="duplicate"):
         run(tmp_path, fake)
@@ -274,3 +274,71 @@ def test_final_assembly_interruption_resumes(tmp_path, monkeypatch):
     fake.calls.clear()
     validate_cache(run(tmp_path, fake))
     assert fake.calls == []
+
+
+def test_gzip_and_plain_content_reuse_identity(tmp_path):
+    import gzip
+    import hashlib
+
+    data = b">P1\nAA\n>P2\nAAA\n"
+    plain = tmp_path / "input.fasta"
+    compressed = tmp_path / "input.fasta.gz"
+    plain.write_bytes(data)
+    with gzip.open(compressed, "wb") as stream:
+        stream.write(data)
+    fake = Fake()
+    kwargs = dict(execution=EXECUTION, model=MODEL, shard_size=2)
+    first = build_cache(plain, tmp_path / "cache", fake, **kwargs)
+    fake.calls.clear()
+    assert build_cache(compressed, tmp_path / "cache", fake, **kwargs) == first
+    assert not fake.calls
+    manifest = validate_cache(first)
+    assert manifest["identity"]["fasta_sha256"] == hashlib.sha256(data).hexdigest()
+    assert manifest["source_file"]["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+def test_incomplete_different_execution_is_rejected(tmp_path):
+    fake = Fake()
+    fake.fail = True
+    with pytest.raises(RuntimeError):
+        run(tmp_path, fake)
+    with pytest.raises(CacheError, match="different execution"):
+        run(tmp_path, Fake(), execution={**EXECUTION, "torch": "new"})
+
+
+def test_cache_root_cannot_contain_fasta(tmp_path):
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">P1\nA\n")
+    with pytest.raises(CacheError, match="contain the input"):
+        build_cache(fasta, tmp_path, Fake(), execution=EXECUTION, model=MODEL)
+
+
+def test_nan_shard_rejected_even_with_updated_checksum(tmp_path):
+    from pfpred.paths import sha256_file
+
+    directory = run(tmp_path, Fake())
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    entry = manifest["shards"]["0"]
+    shard = directory / entry["file"]
+    values = np.load(shard)
+    values[0, 0] = np.nan
+    np.save(shard, values)
+    entry["sha256"] = sha256_file(shard)
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError, match="invalid shard"):
+        validate_cache(directory)
+
+
+def test_reordered_accessions_rejected_with_updated_file_checksum(tmp_path):
+    from pfpred.paths import sha256_file
+
+    directory = run(tmp_path, Fake())
+    path = directory / "accessions.json"
+    path.write_text(json.dumps({"accessions": ["P2", "P1", "P3"]}))
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["final"]["accessions_sha256"] = sha256_file(path)
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError, match="accession order"):
+        validate_cache(directory)
