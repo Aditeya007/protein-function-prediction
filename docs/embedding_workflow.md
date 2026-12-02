@@ -5,6 +5,8 @@ separately from the manually transferred `data/raw/uniprot` FASTA on Drive.
 Set the repository, FASTA and cache paths in the notebook. The repository
 requires Python 3.12 or newer and the locked `embed` extra. The delivered cache
 records a Colab T4 extraction; verify the runtime before further extraction.
+The notebook and CI pin uv 0.13.7, verified locally on Windows; the roadmap's
+uv 0.11.21 is the historical Phase 0 environment, not a claim about this pin.
 
 The notebook checks the FASTA against the SHA-256 in `docs/data_sources.md`
 and runs the read-only `pfpred preflight --fasta /path/to/input.fasta.gz` before
@@ -39,14 +41,28 @@ file-byte digest or content digest; exact legacy identities are reused in place.
 For a schema 2 cache created from gzip file bytes, supply the original gzip to
 locate it; the digest alone cannot identify an uncompressed equivalent.
 
-Different execution settings normally create a different cache. `embed
---reuse-compatible` opts into reuse of a unique completed compatible cache and
+Different execution settings normally create a different cache. The
+`embed --reuse-compatible` option opts into reuse of a unique completed cache and
 warns with both cached and requested execution provenance; it never changes the
 reused manifest. Incomplete candidates are skipped. Multiple completed matches
 are listed as an error; use a separate root or request an exact execution identity.
 Hardware and runtime changes can affect floating-point results. Corrupt shards are
 recomputed; corrupt final files are reassembled from valid shards. A malformed
 manifest is rejected and requires manual investigation.
+
+To resume using the delivered cache from the repository root, pass its **parent**
+directory as the cache root:
+
+```bash
+uv run --no-sync pfpred embed --fasta data/raw/uniprot/human_proteins_2026_04.fasta.gz --cache-root data/derived/track_a/esm2 --device cuda --batch-size 1 --shard-size 512 --reuse-compatible
+```
+
+The option permits reuse of vectors produced under different execution settings;
+inspect the warning and cached provenance before relying on them. It skips
+incomplete caches from other executions. If no compatible completed cache is
+found, the command can create a new cache and start fresh inference. Without the
+option, runtime drift can also cause fresh inference. The notebook defaults
+`REUSE_COMPATIBLE` to `False`; opt in explicitly after reviewing this tradeoff.
 
 Interrupted writes can leave `.tmp` files. They are not automatically deleted:
 legacy temporary names cannot be distinguished reliably from user data. Inspect
@@ -58,11 +74,13 @@ It contains 20,429 × 1,280 FP16 vectors; `embeddings.npy` is 52,298,368 bytes
 with SHA-256 `0322420ad27dc7622efc69de7636af77f5a0a801e163966c2b0bb32d32b649ce`.
 The logical FASTA digest is `5374eb7b23173800a218b9459d6b7ccf23d4a61fa8076d4b8fbcbda3ea427e91`;
 the compressed source digest is in `docs/data_sources.md`. Including shards,
-the cache occupies approximately 102 MiB. Verify without writing:
+the cache occupies approximately 102 MiB.
 
 The manifest records CUDA and software versions but does not record a GPU model
 or driver. The T4 extraction is based on the reported workflow, not independently
 established by the cache manifest.
+
+Verify without writing:
 
 ```bash
 uv run pfpred validate-embeddings data/derived/track_a/esm2/488ba343753ef122f8f3018107343b4f7a3268d02341c6e80f3a61cd99cdc443 --fasta data/raw/uniprot/human_proteins_2026_04.fasta.gz
