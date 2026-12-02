@@ -119,7 +119,7 @@ def test_identity_changes_and_duplicates_rejected(tmp_path):
     fake = Fake()
     first = run(tmp_path, fake)
     second = run(tmp_path, fake, execution={**EXECUTION, "torch": "other"})
-    assert first == second
+    assert first != second
     (tmp_path / "input.fasta").write_text(">P1\nA\n>P1\nA\n", encoding="utf8")
     with pytest.raises(CacheError, match="duplicate"):
         run(tmp_path, fake)
@@ -297,13 +297,82 @@ def test_gzip_and_plain_content_reuse_identity(tmp_path):
     assert manifest["source_file"]["sha256"] == hashlib.sha256(data).hexdigest()
 
 
-def test_incomplete_different_execution_is_rejected(tmp_path):
+def test_incomplete_different_execution_is_skipped(tmp_path):
     fake = Fake()
     fake.fail = True
     with pytest.raises(RuntimeError):
         run(tmp_path, fake)
-    with pytest.raises(CacheError, match="different execution"):
-        run(tmp_path, Fake(), execution={**EXECUTION, "torch": "new"})
+    fresh = Fake()
+    run(tmp_path, fresh, execution={**EXECUTION, "torch": "new"}, reuse_compatible=True)
+    assert fresh.calls == [["AA", "AAA"], ["A"]]
+
+
+def test_cross_execution_reuse_requires_opt_in_and_warns(tmp_path):
+    cpu = run(tmp_path, Fake())
+    cuda = {**EXECUTION, "device": "cuda", "precision": "cuda-fp16"}
+    fake = Fake()
+    with pytest.warns(UserWarning, match="cpu-fp32.*cuda-fp16"):
+        assert run(tmp_path, fake, execution=cuda, reuse_compatible=True) == cpu
+    assert not fake.calls
+    other = run(tmp_path, fake, execution=cuda)
+    assert other != cpu
+    assert fake.calls
+
+
+def test_compatible_lookup_skips_incomplete_and_lists_ambiguous_paths(tmp_path):
+    first = run(tmp_path, Fake())
+    interrupted = Fake()
+    interrupted.fail = True
+    with pytest.raises(RuntimeError):
+        run(tmp_path, interrupted, execution={**EXECUTION, "torch": "interrupted"})
+    third = {**EXECUTION, "torch": "third"}
+    with pytest.warns(UserWarning):
+        assert run(tmp_path, Fake(), execution=third, reuse_compatible=True) == first
+    second = run(tmp_path, Fake(), execution={**EXECUTION, "torch": "second"})
+    with pytest.raises(CacheError, match="multiple compatible caches") as error:
+        run(tmp_path, Fake(), execution=third, reuse_compatible=True)
+    assert str(first) in str(error.value) and str(second) in str(error.value)
+
+
+@pytest.mark.parametrize("file_hash", [False, True])
+def test_schema2_legacy_reuse_without_writing(tmp_path, file_hash):
+    import gzip
+    import hashlib
+
+    from pfpred.features.cache import _digest
+
+    fasta = tmp_path / "input.fasta.gz"
+    data = b">P1\nAA\n"
+    with gzip.open(fasta, "wb") as stream:
+        stream.write(data)
+    root = tmp_path / "cache"
+    kwargs = dict(execution=EXECUTION, model=MODEL, shard_size=2)
+    directory = build_cache(fasta, root, Fake(), **kwargs)
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["identity"]["schema_version"] = 2
+    if file_hash:
+        manifest["identity"]["fasta_sha256"] = hashlib.sha256(fasta.read_bytes()).hexdigest()
+    del manifest["source_file"]
+    path.write_text(json.dumps(manifest))
+    legacy = root / _digest(manifest["identity"])
+    directory.rename(legacy)
+    before = {p.name: p.read_bytes() for p in legacy.iterdir()}
+    fake = Fake()
+    assert build_cache(fasta, root, fake, **kwargs) == legacy
+    assert not fake.calls
+    assert before == {p.name: p.read_bytes() for p in legacy.iterdir()}
+    assert validate_cache(legacy)["identity"]["schema_version"] == 2
+
+
+def test_schema3_source_provenance_validation(tmp_path):
+    directory = run(tmp_path, Fake())
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["source_file"]["sha256"] = "bad"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError, match="source file provenance"):
+        validate_cache(directory)
 
 
 def test_cache_root_cannot_contain_fasta(tmp_path):

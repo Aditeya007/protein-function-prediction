@@ -121,6 +121,23 @@ def _print_table(counts: Mapping[str, int]) -> None:
         print(f"{key:<{width}}  {counts[key]:>9}")
 
 
+def _preflight_fasta(fasta: Path) -> tuple[int, dict[str, list[str]]]:
+    from pfpred.features.esm2 import ALPHABET
+
+    problems: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for protein in read_fasta(fasta):
+        if protein.accession in seen or not protein.sequence:
+            raise ValueError(f"duplicate accession or empty sequence: {protein.accession}")
+        seen.add(protein.accession)
+        unsupported = sorted(set(protein.sequence) - ALPHABET)
+        if unsupported:
+            problems[protein.accession] = unsupported
+    if not seen:
+        raise ValueError("empty FASTA")
+    return len(seen), problems
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pfpred")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -196,6 +213,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     embed.add_argument("--device", default="cuda")
     embed.add_argument("--batch-size", type=int, default=1)
     embed.add_argument("--shard-size", type=int, default=512)
+    embed.add_argument(
+        "--reuse-compatible", action="store_true",
+        help="reuse a complete cache with different execution provenance, with a warning",
+    )
 
     args = parser.parse_args(argv)
     root_arg = getattr(args, "root", None)
@@ -206,9 +227,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         try:
             manifest = validate_cache(args.directory)
-            if (args.fasta and fasta_content_sha256(args.fasta)
-                    != manifest["identity"]["fasta_sha256"]):
-                raise CacheError("FASTA content digest mismatch")
+            if args.fasta:
+                from pfpred.paths import sha256_file
+
+                hashes = {fasta_content_sha256(args.fasta)}
+                if manifest["identity"]["schema_version"] == 2:
+                    hashes.add(sha256_file(args.fasta))
+                if manifest["identity"]["fasta_sha256"] not in hashes:
+                    raise CacheError("FASTA digest mismatch")
         except (OSError, ValueError, CacheError) as exc:
             print(f"error: embedding validation failed: {exc}", file=sys.stderr)
             return 1
@@ -217,22 +243,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "preflight":
-        from pfpred.features.esm2 import ALPHABET
-
         try:
-            problems = {}
-            seen = set()
-            count = 0
-            for protein in read_fasta(args.fasta or layout.human_fasta):
-                count += 1
-                if protein.accession in seen or not protein.sequence:
-                    raise ValueError(f"duplicate accession or empty sequence: {protein.accession}")
-                seen.add(protein.accession)
-                unsupported = sorted(set(protein.sequence) - ALPHABET)
-                if unsupported:
-                    problems[protein.accession] = unsupported
-            if not count:
-                raise ValueError("empty FASTA")
+            count, problems = _preflight_fasta(args.fasta or layout.human_fasta)
             print(json.dumps({"proteins": count, "unsupported": problems}, indent=2))
             return 1 if problems else 0
         except (OSError, ValueError, DataFormatError) as exc:
@@ -241,7 +253,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "embed":
         from pfpred.features.cache import CacheError, build_cache, validate_cache
-        from pfpred.features.esm2 import ALPHABET, MODEL_ID, MODEL_REVISION, ESM2Embedder
+        from pfpred.features.esm2 import MODEL_ID, MODEL_REVISION, ESM2Embedder
 
         fasta = args.fasta or layout.human_fasta
         root = args.cache_root or layout.derived / "embeddings"
@@ -258,16 +270,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             ensure_not_raw(root, raw_root=raw)
             if not fasta.is_file():
                 raise FileNotFoundError(f"FASTA not found: {fasta}")
-            seen = set()
-            for protein in read_fasta(fasta):
-                if protein.accession in seen or not protein.sequence:
-                    raise ValueError(f"duplicate accession or empty sequence: {protein.accession}")
-                seen.add(protein.accession)
-                unsupported = sorted(set(protein.sequence) - ALPHABET)
-                if unsupported:
-                    raise ValueError(f"unsupported residues for {protein.accession}: {unsupported}")
-            if not seen:
-                raise ValueError("empty FASTA")
+            _, problems = _preflight_fasta(fasta)
+            if problems:
+                raise ValueError(f"unsupported residues by accession: {problems}")
             import torch
             import transformers
 
@@ -287,7 +292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             directory = build_cache(
                 fasta, root, ESM2Embedder(device=args.device, batch_size=args.batch_size),
                 execution=execution, model={"id": MODEL_ID, "revision": MODEL_REVISION},
-                shard_size=args.shard_size, raw_root=raw,
+                shard_size=args.shard_size, raw_root=raw, reuse_compatible=args.reuse_compatible,
             )
             manifest = validate_cache(directory)
         except ReadOnlyOutputError as exc:

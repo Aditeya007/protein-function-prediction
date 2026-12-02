@@ -52,12 +52,14 @@ def test_embed_invokes_cache_and_reports(tmp_path, monkeypatch, capsys, device):
                 "7",
                 "--device",
                 device,
+                "--reuse-compatible",
             ]
         )
         == 0
     )
     assert calls["embedder"] == {"device": device, "batch_size": 2}
     assert calls["args"][0] == fasta and calls["kwargs"]["shard_size"] == 7
+    assert calls["kwargs"]["reuse_compatible"] is True
     assert calls["kwargs"]["model"] == {"id": esm2.MODEL_ID, "revision": esm2.MODEL_REVISION}
     execution = calls["kwargs"]["execution"]
     assert execution["precision"] == ("cpu-fp32" if device == "cpu" else "cuda-fp16")

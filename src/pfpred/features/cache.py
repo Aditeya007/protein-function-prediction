@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ from pfpred.io import open_text, write_json_atomic
 from pfpred.paths import Layout, ensure_not_raw, sha256_file
 from pfpred.uniprot import read_fasta
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class CacheError(ValueError):
@@ -35,7 +36,7 @@ def _validate_identity(identity: object) -> None:
     if not isinstance(identity, dict):
         raise CacheError("invalid cache identity")
     if (type(identity.get("schema_version")) is not int
-            or identity["schema_version"] != SCHEMA_VERSION):
+            or identity["schema_version"] not in (2, SCHEMA_VERSION)):
         raise CacheError("invalid cache schema")
     for key in ("name", "embedder_key"):
         if not isinstance(identity.get(key), str) or not identity[key].strip():
@@ -70,6 +71,18 @@ def fasta_content_sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), ""):
             digest.update(chunk.encode("utf-8"))
     return digest.hexdigest()
+
+
+def _validate_source_file(manifest: dict) -> None:
+    source = manifest.get("source_file")
+    if source is None and manifest["identity"]["schema_version"] == 2:
+        return
+    if (not isinstance(source, dict) or not isinstance(source.get("name"), str)
+            or not source["name"] or Path(source["name"]).name != source["name"]
+            or type(source.get("size")) is not int or source["size"] < 0
+            or not isinstance(source.get("sha256"), str) or len(source["sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in source["sha256"])):
+        raise CacheError("invalid source file provenance")
 
 
 def _valid(path: Path, checksum: str, rows: int, dim: int) -> bool:
@@ -117,6 +130,7 @@ def validate_cache(directory: Path) -> dict[str, object]:
         identity = manifest["identity"]
         final = manifest["final"]
         _validate_identity(identity)
+        _validate_source_file(manifest)
         rows, dim, size = final["rows"], identity["dimension"], identity["shard_size"]
         if manifest["complete"] is not True or type(rows) is not int or rows < 1:
             raise CacheError("invalid completed cache metadata")
@@ -165,6 +179,7 @@ def build_cache(
     model: dict[str, object],
     shard_size: int = 512,
     raw_root: Path | None = None,
+    reuse_compatible: bool = False,
 ) -> Path:
     """Build or resume a cache and return its directory.
 
@@ -204,9 +219,16 @@ def build_cache(
                 "model": model, "shard_size": shard_size}
     _validate_identity(identity)
     directory = root / _digest(identity)
-    # Schema 2 includes execution settings. Find a unique compatible legacy cache
-    # so a runtime upgrade does not silently start a second full extraction.
-    if not directory.exists() and root.exists():
+    # Schema 2 used either file-byte or content hashes. Exact legacy identities
+    # are reused in place, including incomplete caches, without changing them.
+    if not directory.exists():
+        for legacy_hash in dict.fromkeys((source_hash, source_file_hash)):
+            legacy = {**identity, "schema_version": 2, "fasta_sha256": legacy_hash}
+            legacy_dir = root / _digest(legacy)
+            if legacy_dir.is_dir():
+                directory, identity = legacy_dir, legacy
+                break
+    if not directory.exists() and root.exists() and reuse_compatible:
         candidates = []
         for candidate in root.iterdir():
             manifest_file = candidate / "manifest.json"
@@ -216,17 +238,27 @@ def build_cache(
                 old = json.loads(manifest_file.read_text(encoding="utf8"))
                 old_identity = old["identity"]
                 _validate_identity(old_identity)
-                if all(old_identity.get(k) == v for k, v in identity.items() if k != "execution"):
+                legacy_hashes = (source_hash, source_file_hash) if old_identity.get(
+                    "schema_version") == 2 else (source_hash,)
+                if (old.get("complete") is True
+                        and old_identity.get("fasta_sha256") in legacy_hashes
+                        and all(old_identity.get(k) == v for k, v in identity.items()
+                                if k not in ("execution", "schema_version", "fasta_sha256"))):
                     candidates.append((candidate, old))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         if len(candidates) > 1:
-            raise CacheError("multiple compatible caches; select a cache root explicitly")
+            paths = ", ".join(str(path) for path, _ in candidates)
+            raise CacheError(f"multiple compatible caches: {paths}; use a separate cache root")
         if candidates:
             directory, old = candidates[0]
-            if old.get("complete") is not True:
-                raise CacheError("incomplete compatible cache has different execution provenance")
             validate_cache(directory)
+            warnings.warn(
+                f"reusing compatible cache {directory}; cached execution: "
+                f"{json.dumps(old['identity']['execution'], sort_keys=True)}; "
+                f"requested execution: {json.dumps(execution, sort_keys=True)}",
+                UserWarning, stacklevel=2,
+            )
             return directory
     directory.mkdir(parents=True, exist_ok=True)
     manifest_path = directory / "manifest.json"
@@ -235,6 +267,7 @@ def build_cache(
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if manifest["identity"] != identity or not isinstance(manifest["shards"], dict):
                 raise CacheError("incompatible cache manifest")
+            _validate_source_file(manifest)
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
             raise CacheError("invalid cache manifest") from exc
     else:
