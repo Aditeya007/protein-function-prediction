@@ -375,6 +375,53 @@ def test_schema3_source_provenance_validation(tmp_path):
         validate_cache(directory)
 
 
+@pytest.mark.parametrize("source", [None, {"name": "..", "size": 1, "sha256": "a" * 64},
+                                    {"name": "a\\b", "size": 1, "sha256": "a" * 64},
+                                    {"name": "input", "size": 0, "sha256": "a" * 64}])
+def test_legacy_source_provenance_cannot_be_null_or_invalid(tmp_path, source):
+    directory = run(tmp_path, Fake())
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["identity"]["schema_version"] = 2
+    manifest["source_file"] = source
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CacheError, match="source file provenance"):
+        validate_cache(directory)
+
+
+@pytest.mark.parametrize("file_hash", [False, True])
+def test_incomplete_schema2_resumes_matching_shards(tmp_path, file_hash):
+    import gzip
+
+    from pfpred.features.cache import _digest
+    from pfpred.paths import sha256_file
+
+    fasta = tmp_path / "input.fasta.gz"
+    with gzip.open(fasta, "wb") as stream:
+        stream.write(b">P1\nAA\n>P2\nAAA\n>P3\nA\n")
+    root = tmp_path / "cache"
+    kwargs = dict(execution=EXECUTION, model=MODEL, shard_size=2)
+    fake = Fake()
+    fake.fail = True
+    with pytest.raises(RuntimeError, match="interrupted"):
+        build_cache(fasta, root, fake, **kwargs)
+    directory = next(root.iterdir())
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["identity"]["schema_version"] = 2
+    if file_hash:
+        manifest["identity"]["fasta_sha256"] = sha256_file(fasta)
+    del manifest["source_file"]
+    manifest_path.write_text(json.dumps(manifest))
+    legacy = root / _digest(manifest["identity"])
+    directory.rename(legacy)
+    fake.fail = False
+    fake.calls.clear()
+    assert build_cache(fasta, root, fake, **kwargs) == legacy
+    assert fake.calls == [["A"]]
+    assert validate_cache(legacy)["identity"]["schema_version"] == 2
+
+
 def test_cache_root_cannot_contain_fasta(tmp_path):
     fasta = tmp_path / "input.fasta"
     fasta.write_text(">P1\nA\n")

@@ -75,11 +75,12 @@ def fasta_content_sha256(path: Path) -> str:
 
 def _validate_source_file(manifest: dict) -> None:
     source = manifest.get("source_file")
-    if source is None and manifest["identity"]["schema_version"] == 2:
+    if "source_file" not in manifest and manifest["identity"]["schema_version"] == 2:
         return
     if (not isinstance(source, dict) or not isinstance(source.get("name"), str)
-            or not source["name"] or Path(source["name"]).name != source["name"]
-            or type(source.get("size")) is not int or source["size"] < 0
+            or source["name"] in ("", ".", "..") or "/" in source["name"]
+            or "\\" in source["name"]
+            or type(source.get("size")) is not int or source["size"] < 1
             or not isinstance(source.get("sha256"), str) or len(source["sha256"]) != 64
             or any(c not in "0123456789abcdef" for c in source["sha256"])):
         raise CacheError("invalid source file provenance")
@@ -300,8 +301,10 @@ def build_cache(
             try:
                 values = embedder.transform([p.sequence for p in batch])
             except ValueError as exc:
+                sample = accessions[start:min(end, start + 5)]
                 raise CacheError(
-                    f"embedding failed for accessions {accessions[start:end]}: {exc}"
+                    f"embedding failed in shard {start}:{end}; "
+                    f"first {len(sample)} accessions {sample}: {exc}"
                 ) from exc
             if (not isinstance(values, np.ndarray) or values.dtype != np.float16
                     or values.shape != (end - start, embedder.dim)
