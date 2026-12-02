@@ -65,9 +65,12 @@ def test_smoke_context_changes_with_input_or_extraction_settings(tmp_path, monke
                  "subprocess": SimpleNamespace(check_output=lambda *a, **k: runtime[0]),
                  "REPO": tmp_path, "FASTA": fasta, "SMOKE_FASTA": smoke,
                  "SMOKE_CACHE": tmp_path / "sc", "FULL_CACHE": tmp_path / "fc",
-                 "EMBED_OPTIONS": ("--device", "cuda")}
+                 "EMBED_OPTIONS": ("--device", "cuda"), "REUSE_COMPATIBLE": False}
     context = function(8, "smoke_context", namespace)
     initial = context()
+    namespace["REUSE_COMPATIBLE"] = True
+    assert context() != initial
+    namespace["REUSE_COMPATIBLE"] = False
     fasta.write_text("changed")
     assert context() != initial
     fasta.write_text("original")
@@ -82,6 +85,25 @@ def test_smoke_context_changes_with_input_or_extraction_settings(tmp_path, monke
     runtime[0] = "runtime"
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "different")
     assert context() != initial
+
+
+def test_notebook_reuse_option_is_explicit(tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(check_returncode=lambda: None, stdout='{"directory": "cache"}')
+
+    namespace = {"verify_checkout": lambda: None, "REPO": tmp_path,
+                 "EMBED_OPTIONS": ("--device", "cpu"), "REUSE_COMPATIBLE": False,
+                 "subprocess": SimpleNamespace(run=run, PIPE=-1), "json": json}
+    invoke = function(8, "run_embed", namespace)
+    invoke(tmp_path / "input", tmp_path / "cache")
+    assert "--reuse-compatible" not in calls[-1]
+    namespace["REUSE_COMPATIBLE"] = True
+    invoke(tmp_path / "input", tmp_path / "cache")
+    assert "--reuse-compatible" in calls[-1]
+    assert "REUSE_COMPATIBLE = False" in source(8)
 
 
 def test_full_run_requires_current_successful_smoke(tmp_path):
