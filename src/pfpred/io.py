@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import os
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -66,6 +67,8 @@ def write_json_atomic_many(items: Mapping[Path, Mapping[str, object]]) -> None:
                 staged.append((temporary, destination))
                 json.dump(payload, handle, indent=2, sort_keys=True)
                 handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
         for temporary, path in staged:
             temporary.replace(path)
     finally:
