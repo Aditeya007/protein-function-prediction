@@ -8,6 +8,9 @@ that checks the 25 raw-data counts, `pfpred cluster` for Track A splits, and
 `pfpred vocab` for the per-aspect train-only Track A GO vocabulary and its
 coverage report.
 
+`pfpred preflight`, `embed`, and `validate-embeddings` support extraction and
+read-only cache verification; see [the embedding workflow](docs/embedding_workflow.md).
+
 Phase status, milestones, locked decisions, and measured results live in
 [ROADMAP.md](ROADMAP.md), which is their single owner. A local, untracked
 `PLAN.md` may hold the current commit-level checklist.

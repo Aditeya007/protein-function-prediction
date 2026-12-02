@@ -144,8 +144,14 @@ the five-training-protein threshold. Phase 2 is complete.
       checksums, accession order, interruption, resume, reuse and shard repair.
 - [x] Read-only residue preflight and notebook FASTA checksum gate; human input
       preflight: 20,429 records, no unsupported residues.
-- [ ] Validate the locked environment, inference, resume and reproducibility on
-      Colab T4; generate and validate the complete human embedding cache.
+- [x] Complete human cache delivered from Colab T4 and validated read-only:
+      20,429 × 1,280 FP16; matrix 52,298,368 bytes; SHA-256
+      `0322420ad27dc7622efc69de7636af77f5a0a801e163966c2b0bb32d32b649ce`.
+- [ ] Independently verify deterministic fresh inference on Colab T4; reuse and
+      cache validation do not establish bitwise reproducibility.
+
+The delivered cache is `data/derived/track_a/esm2/488ba343753ef122f8f3018107343b4f7a3268d02341c6e80f3a61cd99cdc443`;
+see `docs/embedding_workflow.md` for its source digest and validation command.
 
 - `Embedder` protocol + ESM-2 650M implementation; mean-pool, truncate 1024.
 - Cache key: model id + revision + FASTA SHA-256 + pooling + max length.

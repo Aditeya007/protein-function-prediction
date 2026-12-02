@@ -3,9 +3,8 @@
 Use `notebooks/colab_embed.ipynb` with a Colab T4 runtime. Clone the repository
 separately from the manually transferred `data/raw/uniprot` FASTA on Drive.
 Set the repository, FASTA and cache paths in the notebook. The repository
-requires Python 3.12 or newer and the locked `embed` extra. The locked Torch,
-CUDA and Transformers combination has not yet been validated on Colab; if it
-does not work with the runtime, stop and resolve compatibility explicitly.
+requires Python 3.12 or newer and the locked `embed` extra. The delivered cache
+records a Colab T4 extraction; verify the runtime before further extraction.
 
 The notebook checks the FASTA against the SHA-256 in `docs/data_sources.md`
 and runs the read-only `pfpred preflight --fasta /path/to/input.fasta.gz` before
@@ -31,10 +30,31 @@ one writer may use a cache at a time; no locking or concurrent-writer detection
 is implemented. Mounted Drive does not guarantee local
 filesystem durability; validate checksums after restart or transfer.
 
-Cache identity binds the FASTA digest, model configuration and revision,
-execution versions and precision, batch size, and shard size. Corrupt shards are
+Schema 2 hashes UTF-8 FASTA content after decompression, preserving line endings.
+New manifests record the source filename, size and file-byte SHA-256 separately;
+legacy manifests lack these fields. Schema 2 retains execution settings in its
+identity to preserve existing paths. A unique matching complete cache is reused
+when settings change; an incomplete cache with different settings is rejected
+to avoid mixing provenance. Multiple matches require a separate cache root.
+Hardware and runtime changes can affect floating-point results. Corrupt shards are
 recomputed; corrupt final files are reassembled from valid shards. A malformed
 manifest is rejected and requires manual investigation.
+
+Interrupted writes can leave `.tmp` files. They are not automatically deleted:
+legacy temporary names cannot be distinguished reliably from user data. Inspect
+them manually with no writer active. Cache validation itself never removes them.
+
+The delivered Track A cache is
+`data/derived/track_a/esm2/488ba343753ef122f8f3018107343b4f7a3268d02341c6e80f3a61cd99cdc443`.
+It contains 20,429 × 1,280 FP16 vectors; `embeddings.npy` is 52,298,368 bytes
+with SHA-256 `0322420ad27dc7622efc69de7636af77f5a0a801e163966c2b0bb32d32b649ce`.
+The logical FASTA digest is `5374eb7b23173800a218b9459d6b7ccf23d4a61fa8076d4b8fbcbda3ea427e91`;
+the compressed source digest is in `docs/data_sources.md`. Including shards,
+the cache occupies approximately 102 MiB. Verify without writing:
+
+```bash
+uv run pfpred validate-embeddings data/derived/track_a/esm2/488ba343753ef122f8f3018107343b4f7a3268d02341c6e80f3a61cd99cdc443 --fasta data/raw/uniprot/human_proteins_2026_04.fasta.gz
+```
 
 ## Track B CAFA6 extraction and storage plan
 
