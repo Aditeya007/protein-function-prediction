@@ -224,21 +224,34 @@ def build_cache(
         legacy = {**identity, "schema_version": 2, "fasta_sha256": legacy_hash}
         exact.append((root / _digest(legacy), legacy))
     resumable = None
+    skipped_partial = None
     for exact_dir, exact_identity in exact:
         if not exact_dir.exists():
             continue
         try:
             exact_manifest = json.loads((exact_dir / "manifest.json").read_text(encoding="utf8"))
-            if exact_manifest.get("identity") != exact_identity:
-                raise CacheError(f"incompatible cache manifest: {exact_dir}")
-            if exact_manifest.get("complete") is True:
-                validate_cache(exact_dir)
-                return exact_dir
-        except CacheError:
-            # A damaged exact cache may be repaired if no completed cache is usable.
-            pass
+        except FileNotFoundError as exc:
+            if exact_dir.is_dir() and not any(exact_dir.iterdir()):
+                continue
+            raise CacheError(f"missing manifest in nonempty cache: {exact_dir}") from exc
         except (OSError, ValueError, TypeError) as exc:
             raise CacheError(f"invalid cache manifest: {exact_dir}") from exc
+        if not isinstance(exact_manifest, dict) or exact_manifest.get("identity") != exact_identity:
+            raise CacheError(f"incompatible cache manifest: {exact_dir}")
+        if (not isinstance(exact_manifest.get("shards"), dict)
+                or type(exact_manifest.get("complete")) is not bool):
+            raise CacheError(f"invalid cache manifest: {exact_dir}")
+        _validate_identity(exact_identity)
+        _validate_source_file(exact_manifest)
+        if exact_manifest.get("complete") is True:
+            try:
+                validate_cache(exact_dir)
+                return exact_dir
+            except CacheError:
+                # A damaged exact cache may be repaired if no completed cache is usable.
+                pass
+        elif exact_manifest.get("complete") is False:
+            skipped_partial = skipped_partial or exact_dir
         if resumable is None:
             resumable = (exact_dir, exact_identity)
     if root.exists() and reuse_compatible:
@@ -269,10 +282,14 @@ def build_cache(
             raise CacheError(f"multiple compatible caches: {paths}; use a separate cache root")
         if candidates:
             directory, old = candidates[0]
+            skipped = (
+                f"; skipped incomplete exact cache: {skipped_partial}" if skipped_partial else ""
+            )
             warnings.warn(
                 f"reusing compatible cache {directory}; cached execution: "
                 f"{json.dumps(old['identity']['execution'], sort_keys=True)}; "
-                f"requested execution: {json.dumps(execution, sort_keys=True)}",
+                f"requested execution: {json.dumps(execution, sort_keys=True)}"
+                + skipped,
                 UserWarning, stacklevel=2,
             )
             return directory
@@ -288,6 +305,8 @@ def build_cache(
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
             raise CacheError("invalid cache manifest") from exc
     else:
+        if any(directory.iterdir()):
+            raise CacheError(f"missing manifest in nonempty cache: {directory}")
         manifest = {"identity": identity, "shards": {}, "complete": False,
                     "source_file": {"name": fasta_path.name, "size": fasta_path.stat().st_size,
                                     "sha256": source_file_hash}}

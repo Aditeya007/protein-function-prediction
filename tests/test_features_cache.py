@@ -340,10 +340,60 @@ def test_completed_compatible_cache_wins_over_partial_exact(tmp_path):
     before = {p.name: p.read_bytes() for p in exact.iterdir()}
     compatible = run(tmp_path, Fake(), execution={**EXECUTION, "torch": "other"})
     fake = Fake()
-    with pytest.warns(UserWarning, match="reusing compatible"):
+    with pytest.warns(UserWarning, match="reusing compatible") as warning:
         assert run(tmp_path, fake, reuse_compatible=True) == compatible
+    assert str(exact) in str(warning[0].message)
     assert not fake.calls
     assert before == {p.name: p.read_bytes() for p in exact.iterdir()}
+
+
+def test_empty_identity_directory_is_initialized(tmp_path):
+    from pfpred.features.cache import SCHEMA_VERSION, _digest, fasta_content_sha256
+
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">P1\nAA\n", encoding="utf8")
+    fake = Fake()
+    identity = {"schema_version": SCHEMA_VERSION, "fasta_sha256": fasta_content_sha256(fasta),
+                "embedder_key": fake.cache_key(), "name": fake.name, "dimension": fake.dim,
+                "dtype": "float16", "execution": EXECUTION, "model": MODEL, "shard_size": 2}
+    directory = tmp_path / "cache" / _digest(identity)
+    directory.mkdir(parents=True)
+    assert run(tmp_path, fake) == directory
+    assert fake.calls == [["AA"]]
+    validate_cache(directory)
+
+
+def test_missing_manifest_with_artifacts_is_rejected_without_writes(tmp_path):
+    directory = run(tmp_path, Fake())
+    (directory / "manifest.json").unlink()
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    fake = Fake()
+    with pytest.raises(CacheError, match="missing manifest in nonempty cache"):
+        run(tmp_path, fake)
+    assert not fake.calls
+    assert before == {p.name: p.read_bytes() for p in directory.iterdir()}
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "mismatch", "missing_shards", "bad_source"])
+def test_corrupted_or_mismatched_manifest_is_rejected(tmp_path, damage):
+    directory = run(tmp_path, Fake())
+    run(tmp_path, Fake(), execution={**EXECUTION, "torch": "other"})
+    path = directory / "manifest.json"
+    if damage == "corrupt":
+        path.write_text("{broken")
+    else:
+        manifest = json.loads(path.read_text())
+        if damage == "mismatch":
+            manifest["identity"]["name"] = "other"
+        elif damage == "missing_shards":
+            del manifest["shards"]
+        else:
+            manifest["source_file"] = None
+        path.write_text(json.dumps(manifest))
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    with pytest.raises(CacheError, match="manifest|source file provenance"):
+        run(tmp_path, Fake(), reuse_compatible=True)
+    assert before == {p.name: p.read_bytes() for p in directory.iterdir()}
 
 
 def test_partial_exact_resumes_without_compatible_opt_in(tmp_path):
